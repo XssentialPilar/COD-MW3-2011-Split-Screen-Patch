@@ -1,0 +1,891 @@
+"""Build an isolated IW5SP image with separate local client storage."""
+
+import argparse
+import hashlib
+from pathlib import Path
+import re
+import struct
+import subprocess
+import tempfile
+
+import pefile
+
+from inspect_iw5 import BUILDS, client_references
+
+
+INPUT_BASE = 0xA98AD8
+INPUT_STRIDE = 0x230
+INPUT_SECTION = b".iw5in"
+QUEUE_BASE = 0xA9BD90
+QUEUE_STRIDE = 0x3618
+QUEUE_OFFSET = 0x1000
+CONNECTION_BASE = 0xB36210
+CONNECTION_STRIDE = 0x188
+CONNECTION_OFFSET = 0x8000
+CLIENT_BASE = 0xB363B0
+CLIENT_STRIDE = 0xBE5C
+CLIENT_OFFSET = 0x9000
+INTERFACE_BASE = 0x966178
+INTERFACE_STRIDE = 0x2298
+INTERFACE_OFFSET = 0x21000
+INTERFACE_CLEAR_INSTRUCTION = 0x4856CD
+EVENT_LOOP_START = 0x61D08A
+EVENT_LOOP_BACKEDGE = 0x61D240
+LOCAL_HUD_INITIALIZATION_LIMIT = 0x485A34
+LOCAL_ENTITY_FREE_HEAD_OFFSET = 0x26000
+LOCAL_ENTITY_POOL_OFFSET = 0x27000
+LOCAL_ENTITY_POOL_STRIDE = 0x3200
+LOCAL_ENTITY_ACTIVE_HEAD_OFFSET = 0x2E000
+LOCAL_ENTITY_ACTIVE_HEAD_STRIDE = 0x64
+VIEW_STATE_OFFSET = 0x2F000
+VIEW_COUNTERS_OFFSET = 0x2F700
+VIEW_HISTORY_OFFSET = 0x30000
+VIEW_STATE_STRIDE = 0x348
+TARGET_STATE_OFFSET = 0x31000
+TARGET_STATE_STRIDE = 0xE60
+COMMAND_PROBE_SECTION = b".iw5pr"
+COMMAND_FRAME_TAIL = 0x405D1A
+WORLD_VIEW_CALL = 0x44CADE
+RENDER_RESOURCE_ERROR = 0x4764F0
+RENDER_PROBE_ENTRY = 0x100
+RENDER_PROBE_ERROR_ENTRY = 0x500
+RENDER_PROBE_RESOLVE_ENTRY = 0x540
+RENDER_PROBE_BINDING_TRACE_ENTRY = 0x5C0
+RENDER_PROBE_PRESENT_ENTRY = 0x680
+RENDER_PROBE_POSTFX_ENTRY = 0x6C0
+RENDER_PROBE_CAPTURE_ENTRY = 0x800
+RENDER_PROBE_FRAME_ENTRY = 0xA00
+CAMERA_SCOPE_ENTRY = 0xA40
+CAMERA_SELECT_ENTRY = 0xB00
+CAMERA_VIEWER_ENTRY = 0xCA0
+CAMERA_EFFECTS_ENTRY = 0xCE0
+CAMERA_LISTENER_ENTRY = 0xD20
+COMPOSITOR_SHUTDOWN_ENTRY = 0xD60
+SCRIPT_SPLIT_SCREEN_ENTRY = 0xDA0
+SCRIPT_SPLIT_SCREEN_BUILTIN = 0x92C8B4
+SURVIVAL_PRECACHE_ENTRY = 0xE40
+SURVIVAL_BODY_ENTRY = 0xEC0
+NATIVE_GAME_FRAME = 0x57F787
+NATIVE_CAMERA_STATE_LOAD = 0x42C49B
+NATIVE_SCENE_VIEWER = 0x424F69
+NATIVE_ACTOR_VIEWER = 0x4FB921
+NATIVE_SCENE_EFFECTS = 0x42C59E
+NATIVE_ENTITY_EXCLUDE = 0x424F49
+CAMERA_ENTITY_EXCLUDE_ENTRY = 0x1600
+CAMERA_FOV_ENTRY = 0x1680
+G_INIT_GAME_ENTRY = 0x1740
+CLIENT_SPAWN_POINT_ENTRY = 0x17D0
+CLIENT_END_FRAME_ENTRY = 0x1880
+NATIVE_SOUND_LISTENER = 0x42C8F7
+NATIVE_CALC_FOV_TAN = 0x5748CD
+NATIVE_SNAPSHOT_PLAYER_FILTER = 0x6528C7
+NATIVE_CLIENT_SPAWN_SELECT = 0x43C192
+NATIVE_CLIENT_END_FRAME = 0x52EFA0
+CAMERA_STATE_SAVE_OFFSET = 0x43000
+NATIVE_PLAYER_STATE_BYTES = 0xAD54
+GUEST_VIEW_STATE_BYTES = 0x600
+PRIMARY_PREDICTION_ENTRY = 0x1000
+PRIMARY_POST_PREDICTION_ENTRY = 0x10A0
+SPLIT_COMPOSITOR_ENTRY = 0x1E00
+WORLD_FRAME_RESET = 0x47C695
+RENDER_TARGET_SHUTDOWN = 0x67A560
+WORLD_PRESENT_BUFFER = 0x691EE2
+WORLD_PRESENT_RESULT = 0x691EFA
+WORLD_POSTFX_PASS = 0x4E0B5F
+WORLD_VIEW_TARGET_INIT = 0x6843DE
+RENDER_PROBE_DATA_OFFSET = 0x33000
+RENDER_PROBE_BUFFER_OFFSET = 0x33400
+RENDER_PROBE_VIEW_STRIDE = 0x4B40
+BACKEND_DATA_BASE = 0x21DDF80
+BACKEND_DATA_STRIDE = 0x16CD00
+SPLIT_MODEL_ARENA_SIZE = 0x40000
+MODEL_ARENA_ADDRESSES = (
+    (0x46A839, "8D 8C 30", 0xE6580),
+    (0x46A869, "8D 8C 30", 0xCB580),
+    (0x66CB4E, "8D 8C 30", 0xE6580),
+    (0x66CB69, "8D 84 30", 0xCB580),
+    (0x66CC0A, "8D 8C 38", 0xE6580),
+    (0x66CC33, "8D 8C 38", 0xCB580),
+)
+MODEL_VERTEX_RESERVATIONS = (
+    (0x66B60B, 0x66B616, 0x66B635, "8D 84 42"),
+    (0x66B9E5, 0x66B9F2, 0x66BA05, "8D 84 46"),
+    (0x66BC42, 0x66BC4F, 0x66BC62, "8D 84 46"),
+    (0x66BEB2, 0x66BEBF, 0x66BED2, "8D 84 46"),
+    (0x66C135, 0x66C142, 0x66C155, "8D 84 46"),
+    (0x66C395, 0x66C3A2, 0x66C3B5, "8D 84 46"),
+)
+MODEL_DRAW_RESERVATIONS = (
+    (0x66B678, 0x66B686, 0x66B6A2),
+    (0x66BA37, 0x66BA41, 0x66BA54),
+    (0x66BC94, 0x66BC9E, 0x66BCB5),
+    (0x66BF04, 0x66BF0E, 0x66BF21),
+    (0x66C187, 0x66C191, 0x66C1A4),
+    (0x66C3E7, 0x66C3F1, 0x66C404),
+)
+MENU_OPEN = 0x4D01C0
+MENU_JOIN_FRAME = 0x44C1D0
+MENU_JOIN_ENTRY = 0x40
+MENU_DATA_OFFSET = 0x3D400
+MENU_STORAGE_SIZE = 0x40300
+LOCAL_COUNT_INSTRUCTION = 0x515FBC
+LOCAL_COUNT_IMMEDIATE = 0x515FC2
+INPUT_REGION = (
+    "input", INPUT_BASE, INPUT_STRIDE, 0, 74,
+    "c42b007e9f9a80bfa1b19122c8b44a89e559e77ba0dd1d09e993444304c7a786",
+    {0x41D336, 0x46746B, 0x51B797, 0x72C28C, 0x761665},
+)
+QUEUE_REGION = (
+    "local command queue", QUEUE_BASE, QUEUE_STRIDE, QUEUE_OFFSET, 9,
+    "6f6a61d1baec0fb1d5072c6b6cda1cd238be5b0110b614c449c788dd1f3c6ce7",
+    {0x44EB88, 0x45258B, 0x49A0CC, 0x4F8638, 0x5312FB, 0x547BDA, 0x55EB7F, 0x560BDE,
+     0x576DB2, 0x5A1654, 0x5DCC72, 0x5DCCBF, 0x624A38, 0x624A6F, 0x624AA2, 0x63E3AF,
+     0x6754D2, 0x6B5555, 0x6DCEA4, 0x6E50F5, 0x729D55, 0x73711D, 0x7393ED, 0x74183A,
+     0x749443, 0x755D7F, 0x7796AC, 0x7A7CB3, 0x7B4C5A, 0x7B8011, 0x7B81E1, 0x7B8537},
+)
+CONNECTION_REGION = (
+    "connection state", CONNECTION_BASE, CONNECTION_STRIDE, CONNECTION_OFFSET, 105,
+    "f9fc16053e41e63bfdd9f84701ee72f8f9cd04cd0e443e4abb5b5626d419df37",
+    set(),
+)
+CONNECTION_BOUND_OPERANDS = {(0x48B50C, 0xB363A0), (0x5106C1, 0xB36398)}
+CLIENT_REGION = (
+    "client state", CLIENT_BASE, CLIENT_STRIDE, CLIENT_OFFSET, 66,
+    "e295179eff04e43c8088f3f247431fd7395c6d959c31b5253b346dc208ce7d8b",
+    {
+        # Relative calls/jumps, instruction bytes crossing fields, and small offsets.
+        0x40649B, 0x4300C6, 0x434E57, 0x43C8AD, 0x45B252, 0x473B17, 0x473B2E, 0x4875C9,
+        0x48762D, 0x48768F, 0x4876F7, 0x487787, 0x4978BE, 0x4984E7, 0x4AA425, 0x4DB5BC,
+        0x4E043A, 0x4E634F, 0x4EEEB8, 0x4FBD48, 0x503DBA, 0x5041F3, 0x514E94, 0x5180B7,
+        0x518C47, 0x52139E, 0x521CEB, 0x53F7CF, 0x545230, 0x5674D1, 0x5731F6, 0x573CE4,
+        0x582C00, 0x5B0267, 0x5B62C4, 0x5B6CB4, 0x5C45FA, 0x5C4615, 0x5EBE9B, 0x5F20F7,
+        0x5F4956, 0x60017E, 0x604B4A, 0x6284F5, 0x62AAF4, 0x63BEE8, 0x6426F9, 0x642EFC,
+        0x6474C1, 0x64A344, 0x6709BC, 0x673548, 0x673E74, 0x685387, 0x69D7F0, 0x6AC802,
+        0x6AE856, 0x6BCDEF, 0x6BDCCF, 0x6BEB9F, 0x6BFA7F, 0x6C1931, 0x6D6195, 0x6E4914,
+        0x6E4DF7, 0x6E7311, 0x6E733C, 0x6EC6CD, 0x70A391, 0x7208CD, 0x72091F, 0x726899,
+        0x73BA88, 0x7429AD, 0x742A44, 0x74903E, 0x74AE4E, 0x75D09C, 0x7618FA, 0x76D16D,
+        0x77832E, 0x778B54, 0x77F7BA, 0x786B87, 0x788B94, 0x795930, 0x7A042F, 0x7A7A8B,
+        0x7A7D75, 0x7A7F39, 0x7A7F98, 0x7A7FCD, 0x7A8043, 0x7A80A2, 0x7A8101, 0x7A81E7,
+        0x7A8220, 0x7A82FF, 0x7A832F, 0x7AEB44, 0x7B0E6B, 0x7B6F0E, 0x7CBAB3, 0x7CC457,
+        0x7CD35F, 0x7CD3B0,
+        # Numeric lookup tables, locale data, and PE resource data.
+        0x88E7EE, 0x8AEBBF, 0x8E7A46, 0x8E7E47, 0x8E8248, 0x8E8649, 0x8FD7BE,
+        0x92C29A, 0x92F47A, 0x931D66, 0x931D68, 0x9322E6, 0x939E0A, 0x93A136, 0x93A138,
+        0x93A94A, 0x93E17A, 0x940E66, 0x947636, 0x948F06, 0x94A692, 0x94C3CE, 0x2834BC3,
+    },
+)
+
+
+INTERFACE_REGION = (
+    "interface context", INTERFACE_BASE, INTERFACE_STRIDE, INTERFACE_OFFSET, 35,
+    "8fda62fe664a3ac283e15a790f26fe21f06b69c0230c298dafb44356fc753f1c",
+    {
+        # Relative branches and calls, small numeric arguments, and packed table data.
+        0x4435CF, 0x462C97, 0x46C8DC, 0x49C1F6, 0x4A9B9C, 0x4BF676, 0x4C78DE,
+        0x4E0003, 0x4EF1D2, 0x4F6CB4, 0x50CD7C, 0x52718C, 0x528662, 0x534865,
+        0x55AAF6, 0x5620A9, 0x5A2563, 0x5AA71C, 0x5B25EA, 0x5B5962, 0x5DD14C,
+        0x5FE00B, 0x6225EC, 0x6319E7, 0x63A5F9, 0x67E40C, 0x6A1CA7, 0x6D8A9C,
+        0x6DDEF2, 0x6E9206, 0x6EBA63, 0x6F8B43, 0x7657BC, 0x77041A, 0x774820,
+        0x776AD0, 0x7773D8, 0x77C83E, 0x794B81, 0x79C765, 0x79C7D5, 0x79C9FE,
+        0x79CAD8, 0x79F36A, 0x7A6795, 0x7BD304, 0x7D18D8, 0x88C9C9, 0x8C7A05,
+        0x933D5F, 0x93840F,
+    },
+)
+LOCAL_ENTITY_REGIONS = (
+    ("local entity free-list head", 0x962EEC, 4, LOCAL_ENTITY_FREE_HEAD_OFFSET, 8,
+     "dea6e364b0d0817097899981c71d1f02cbc353b52d4e250bf8417957649dae31", set()),
+    ("local entity pool", 0x962EF0, LOCAL_ENTITY_POOL_STRIDE, LOCAL_ENTITY_POOL_OFFSET, 2,
+     "095209495228a3e0f6261535161183c05cd21bcaed911fa05c9a815f7d53f661",
+     {0x57897C, 0x5BBD76, 0x617179, 0x64765A, 0x69A500, 0x6D18AC, 0x6D23F7,
+      0x6EAA5B, 0x768920, 0x77484D, 0x786E27, 0x7D1D79, 0x84CA19, 0x887B09}),
+    ("local entity active-list head", 0x9660F0, LOCAL_ENTITY_ACTIVE_HEAD_STRIDE,
+     LOCAL_ENTITY_ACTIVE_HEAD_OFFSET, 8,
+     "80395b0dfe2ea5e6ffd945ea6520334655d527332dfea61ab90604d5f0249a64", set()),
+)
+VIEW_STATE_REGIONS = (
+    ("view perturbation state", 0xA863B8, VIEW_STATE_STRIDE, VIEW_STATE_OFFSET, 7,
+     "52da19ed1647c50b5e9d10a6f1ac89aaf489dd85fc4710787fa74448e8fa71de", {0x6FF9C8}),
+    ("view perturbation counters", 0xA86704, 0x10, VIEW_COUNTERS_OFFSET, 8,
+     "bbc9c615f0607df84cbb4e4be5d125884a27e931555a216f6f7f12809af909ae", set()),
+    ("view perturbation history", 0xA86718, VIEW_STATE_STRIDE, VIEW_HISTORY_OFFSET, 6,
+     "6b2c58b83374634c95c4326b823343d5d33001de3042e9bde144936a6e5a4ef0",
+     {0x40B443, 0x46C684, 0x49E328, 0x4B4FC1, 0x4B8C7A, 0x50117B, 0x531338, 0x6DB54A,
+      0x6FC884, 0x7710C0, 0x77DFCC, 0x77EF21, 0x781A25, 0x781E93, 0x7999DD, 0x79B239,
+      0x7ADB1F, 0x7B248D, 0x7B24C6}),
+)
+TARGET_STATE_REGION = (
+    "local target state", 0x94D290, TARGET_STATE_STRIDE, TARGET_STATE_OFFSET, 25,
+    "d3567ed6404bfced5cc9bf693e6edb686b4645939aa0905eb255136739e398e2",
+    {0x54C652},
+)
+
+
+def align(value, alignment):
+    return (value + alignment - 1) // alignment * alignment
+
+
+def assemble_command_probe(code_address, p2_connection_state, p2_client, pulse_after_spawn,
+                           render_probe_data=0, shared_render_context=False, resolve_split_views=False,
+                           capture_split_frames=False, independent_input_probe=False, native_view_partition=False,
+                           alternate_views=False, composite_views=False,
+                           camera_save_offset=CAMERA_STATE_SAVE_OFFSET,
+                           guest_input_address=0, menu_data_address=0, spawn_select_address=0):
+    source = Path(__file__).with_name("second_player_command_probe.S")
+    with tempfile.NamedTemporaryFile(suffix=".obj", delete=False) as temporary:
+        target = Path(temporary.name)
+    try:
+        subprocess.run([
+            "i686-w64-mingw32-clang", "-c", str(source), "-o", str(target),
+            f"-DPROBE_BASE={code_address:#x}",
+            f"-DP2_CONNECTION_STATE={p2_connection_state:#x}",
+            f"-DP2_CLIENT={p2_client:#x}",
+            f"-DPULSE_AFTER_SPAWN={int(pulse_after_spawn)}",
+            f"-DINDEPENDENT_INPUT_PROBE={int(independent_input_probe)}",
+            f"-DRENDER_PROBE_DATA={render_probe_data:#x}",
+            f"-DRENDER_PROBE_ENTRY={RENDER_PROBE_ENTRY:#x}",
+            f"-DRENDER_PROBE_ERROR_ENTRY={RENDER_PROBE_ERROR_ENTRY:#x}",
+            f"-DRENDER_PROBE_RESOLVE_ENTRY={RENDER_PROBE_RESOLVE_ENTRY:#x}",
+            f"-DRENDER_PROBE_BINDING_TRACE_ENTRY={RENDER_PROBE_BINDING_TRACE_ENTRY:#x}",
+            f"-DRENDER_PROBE_PRESENT_ENTRY={RENDER_PROBE_PRESENT_ENTRY:#x}",
+            f"-DRENDER_PROBE_POSTFX_ENTRY={RENDER_PROBE_POSTFX_ENTRY:#x}",
+            f"-DRENDER_PROBE_CAPTURE_ENTRY={RENDER_PROBE_CAPTURE_ENTRY:#x}",
+            f"-DRESOLVE_SPLIT_VIEWS={int(resolve_split_views)}",
+            f"-DCAPTURE_SPLIT_FRAMES={int(capture_split_frames)}",
+            f"-DNATIVE_VIEW_PARTITION={int(native_view_partition)}",
+            f"-DALTERNATE_VIEWS={int(alternate_views)}",
+            f"-DCOMPOSITE_VIEWS={int(composite_views)}",
+            f"-DCOMPOSITOR_ADDRESS={code_address + SPLIT_COMPOSITOR_ENTRY:#x}",
+            f"-DRENDER_PROBE_FRAME_ENTRY={RENDER_PROBE_FRAME_ENTRY:#x}",
+            f"-DCAMERA_SCOPE_ENTRY={CAMERA_SCOPE_ENTRY:#x}",
+            f"-DCAMERA_SELECT_ENTRY={CAMERA_SELECT_ENTRY:#x}",
+            f"-DCAMERA_VIEWER_ENTRY={CAMERA_VIEWER_ENTRY:#x}",
+            f"-DCAMERA_EFFECTS_ENTRY={CAMERA_EFFECTS_ENTRY:#x}",
+            f"-DCAMERA_LISTENER_ENTRY={CAMERA_LISTENER_ENTRY:#x}",
+            f"-DCAMERA_ENTITY_EXCLUDE_ENTRY={CAMERA_ENTITY_EXCLUDE_ENTRY:#x}",
+            f"-DCAMERA_FOV_ENTRY={CAMERA_FOV_ENTRY:#x}",
+            f"-DG_INIT_GAME_ENTRY={G_INIT_GAME_ENTRY:#x}",
+            f"-DCLIENT_SPAWN_POINT_ENTRY={CLIENT_SPAWN_POINT_ENTRY:#x}",
+            f"-DCLIENT_END_FRAME_ENTRY={CLIENT_END_FRAME_ENTRY:#x}",
+            f"-DCOMPOSITOR_SHUTDOWN_ENTRY={COMPOSITOR_SHUTDOWN_ENTRY:#x}",
+            f"-DSCRIPT_SPLIT_SCREEN_ENTRY={SCRIPT_SPLIT_SCREEN_ENTRY:#x}",
+            f"-DSURVIVAL_PRECACHE_ENTRY={SURVIVAL_PRECACHE_ENTRY:#x}",
+            f"-DSURVIVAL_BODY_ENTRY={SURVIVAL_BODY_ENTRY:#x}",
+            f"-DPRIMARY_PREDICTION_ENTRY={PRIMARY_PREDICTION_ENTRY:#x}",
+            f"-DPRIMARY_POST_PREDICTION_ENTRY={PRIMARY_POST_PREDICTION_ENTRY:#x}",
+            f"-DCAMERA_STATE_SAVE_DELTA={camera_save_offset - RENDER_PROBE_DATA_OFFSET:#x}",
+            f"-DGUEST_INPUT_ADDRESS={guest_input_address:#x}",
+            f"-DMENU_DATA_ADDRESS={menu_data_address:#x}",
+            f"-DSPAWN_SELECT_ADDRESS={spawn_select_address:#x}",
+            f"-DNATIVE_PLAYER_STATE_BYTES={NATIVE_PLAYER_STATE_BYTES:#x}",
+            f"-DGUEST_VIEW_STATE_BYTES={GUEST_VIEW_STATE_BYTES:#x}",
+            f"-DRENDER_PROBE_BUFFER_DELTA={RENDER_PROBE_BUFFER_OFFSET - RENDER_PROBE_DATA_OFFSET:#x}",
+            f"-DRENDER_PROBE_VIEW_STRIDE={RENDER_PROBE_VIEW_STRIDE:#x}",
+            f"-DP1_CONNECTION_STATE={p2_connection_state - CONNECTION_STRIDE:#x}",
+            f"-DSECOND_VIEW_CLIENT={0 if shared_render_context else 1}",
+        ], check=True)
+        obj = target.read_bytes()
+    finally:
+        target.unlink(missing_ok=True)
+
+    machine, sections, _, _, _, optional_size, _ = struct.unpack_from("<HHIIIHH", obj)
+    if machine != 0x14C or optional_size:
+        raise ValueError("Expected an x86 COFF object for the command probe")
+    for section in range(sections):
+        offset = 20 + section * 40
+        name, _, _, raw_size, raw_start, _, _, relocations, _, _ = struct.unpack_from(
+            "<8sIIIIIIHHI", obj, offset)
+        if name.rstrip(b"\0") == b".text":
+            if relocations or not raw_size or raw_start + raw_size > len(obj):
+                raise ValueError("The command probe is not a self-contained x86 code section")
+            return obj[raw_start:raw_start + raw_size]
+    raise ValueError("The command probe has no .text section")
+
+
+def assemble_native_component(code_address, source_name, entry_name):
+    source = Path(__file__).with_name(source_name)
+    with tempfile.TemporaryDirectory(prefix="iw5-native-build-") as temporary:
+        temp = Path(temporary)
+        code = temp / "compositor.o"
+        script = temp / "layout.ld"
+        output = temp / "compositor.bin"
+        script.write_text(f"""
+            ENTRY({entry_name})
+            SECTIONS {{
+                . = {code_address:#x};
+                .text : {{ KEEP(*(.entry)) *(.text .text.*) *(.rodata .rodata.*) }}
+                /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) *(.llvm_addrsig) }}
+            }}
+            ASSERT({entry_name} == {code_address:#x}, "Unexpected native component entry")
+        """, encoding="ascii")
+        subprocess.run([
+            "clang++", "--target=i686-unknown-none-elf", "-march=i686", "-mno-sse", "-mno-sse2",
+            "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-pic",
+            "-fno-exceptions", "-fno-rtti", "-fno-stack-protector", "-fms-extensions", "-fshort-wchar",
+            "-c", str(source), "-o", str(code),
+        ], check=True)
+        subprocess.run(["ld.lld.exe", "-m", "elf_i386", "--oformat=binary", "-T", str(script),
+                        str(code), "-o", str(output)], check=True)
+        result = output.read_bytes()
+    if not 32 <= len(result) <= 0x4000:
+        raise ValueError(f"Unexpected binary size for {source_name}")
+    return result
+
+
+def assemble_menu_probe(code_address, data_address):
+    sources = Path(__file__).parent
+    with tempfile.TemporaryDirectory(prefix="iw5-menu-build-") as temporary:
+        temp = Path(temporary)
+        code = temp / "menu.o"
+        entry = temp / "entry.o"
+        script = temp / "layout.ld"
+        output = temp / "menu.bin"
+        script.write_text(f"""
+            ENTRY(specops_menu_entry)
+            original_menu_body = {MENU_OPEN + 7:#x};
+            original_join_frame_body = {MENU_JOIN_FRAME + 6:#x};
+            SECTIONS {{
+                . = {code_address:#x};
+                .text : {{ KEEP(*(.entry)) *(.text .text.*) *(.rodata .rodata.*) }}
+                /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) *(.llvm_addrsig) }}
+            }}
+            ASSERT(specops_menu_entry == {code_address:#x}, "Unexpected menu entry")
+            ASSERT(specops_join_frame == {code_address + MENU_JOIN_ENTRY:#x}, "Unexpected join entry")
+        """, encoding="ascii")
+        subprocess.run([
+            "clang++", "--target=i686-unknown-none-elf", "-march=i686", "-mno-sse", "-mno-sse2",
+            "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-pic",
+            "-fno-exceptions", "-fno-rtti", "-fno-stack-protector", "-fshort-wchar",
+            f"-DMENU_DATA_ADDRESS={data_address:#x}", "-c", str(sources / "specops_menu_probe.cpp"),
+            "-o", str(code),
+        ], check=True)
+        subprocess.run(["clang++", "--target=i686-unknown-none-elf", "-c",
+                        str(sources / "specops_menu_entry.S"), "-o", str(entry)], check=True)
+        subprocess.run(["ld.lld.exe", "-m", "elf_i386", "--oformat=binary", "-T", str(script),
+                        str(entry), str(code), "-o", str(output)], check=True)
+        result = output.read_bytes()
+    if len(result) < 32 or len(result) > 0x8000 or result[:2] != b"\x9c\x60":
+        raise ValueError("The native menu probe did not link at its verified entry")
+    return result
+
+
+def checked_operands(pe, decoded, region, candidates):
+    name, old_base, stride, _, count, digest, false_matches = region
+    image_base = pe.OPTIONAL_HEADER.ImageBase
+    original_rva = old_base - image_base
+    section = pe.get_section_by_rva(original_rva)
+    if section is None or pe.get_section_by_rva(original_rva + stride - 1) is not section:
+        raise ValueError(f"Original {name} crosses image sections")
+    file_backed_size = min(stride, max(0, section.VirtualAddress + section.SizeOfRawData - original_rva))
+    if file_backed_size and any(pe.get_data(original_rva, file_backed_size)):
+        raise ValueError(f"Expected a zero-initialized original {name} block")
+    inventory = hashlib.sha256()
+    operands = {}
+    for ref in decoded:
+        if ref.region != name:
+            continue
+        raw = ref.instruction_bytes
+        encoded = struct.pack("<I", ref.operand_va)
+        inventory.update(struct.pack("<IIB", ref.instruction_va, ref.operand_va, len(raw)))
+        inventory.update(raw)
+        if raw.count(encoded) != 1 or pe.get_data(ref.instruction_va - image_base, len(raw)) != raw:
+            raise ValueError(f"Unverified operand in instruction 0x{ref.instruction_va:X}")
+        operands[ref.instruction_va + raw.index(encoded)] = ref.operand_va
+    if len(operands) != count or inventory.hexdigest() != digest:
+        raise ValueError(f"Decoded {name} operands differ from the reviewed inventory")
+
+    matches = {address for address, value in candidates if old_base <= value < old_base + stride}
+    if name == "connection state":
+        matches.update(address for address, value in candidates
+                       if (address, value) in CONNECTION_BOUND_OPERANDS)
+    if matches != operands.keys() | false_matches:
+        raise ValueError(f"Unexpected {name} address or encoded byte match outside the checked operands")
+    return operands
+
+
+def build_input_test(stock, include_queue=False, include_connection=False, include_client=False,
+                     two_player_probe=False, include_interface=False, guard_interface_events=False,
+                     primary_hud_probe=False, include_local_entities=False, include_view_state=False,
+                     include_target_state=False, second_command_probe=False, pulse_after_spawn=False,
+                     render_probe=False, shared_render_context=False, specops_menu=False,
+                     resolve_split_views=False, capture_split_frames=False, independent_input_probe=False,
+                     native_view_partition=False, alternate_views=False, composite_views=False):
+    if include_connection and not include_queue:
+        raise ValueError("The connection test includes the relocated command queues")
+    if include_client and not include_connection:
+        raise ValueError("The client test includes the relocated connection blocks")
+    if two_player_probe and not include_client:
+        raise ValueError("The two-player probe requires all four relocated client regions")
+    if include_interface and not include_client:
+        raise ValueError("The interface test includes the relocated client state")
+    if guard_interface_events and not include_interface:
+        raise ValueError("The event test requires relocated interface contexts")
+    if primary_hud_probe and not (include_interface and two_player_probe):
+        raise ValueError("The primary HUD test requires two players and relocated interface contexts")
+    if include_local_entities and not include_interface:
+        raise ValueError("The local entity test includes the relocated interface contexts")
+    if include_view_state and not include_local_entities:
+        raise ValueError("The view-state test includes the relocated local entity pools")
+    if include_target_state and not include_view_state:
+        raise ValueError("The target-state test includes the relocated view state")
+    if second_command_probe and not (include_target_state and primary_hud_probe):
+        raise ValueError("The command probe requires the two-player test with the primary HUD")
+    if pulse_after_spawn and not second_command_probe:
+        raise ValueError("The delayed pulse requires the second local client's command probe")
+    if independent_input_probe and not pulse_after_spawn:
+        raise ValueError("The independent input test requires the delayed command probe")
+    if render_probe and not pulse_after_spawn:
+        raise ValueError("The render probe requires the delayed two-player Resistance test")
+    if shared_render_context and not render_probe:
+        raise ValueError("The shared renderer context requires the two-view probe")
+    if resolve_split_views and not render_probe:
+        raise ValueError("The split-view resolve test requires the two-view probe")
+    if capture_split_frames and not (resolve_split_views or composite_views):
+        raise ValueError("Frame capture requires a split-view presentation path")
+    if native_view_partition and not resolve_split_views:
+        raise ValueError("The native view partition test requires split-view resolve")
+    if alternate_views and (not render_probe or resolve_split_views):
+        raise ValueError("Alternating views require the unmodified single-view render path")
+    if composite_views and not alternate_views:
+        raise ValueError("The compositor requires alternating views")
+    original = stock.read_bytes()
+    if hashlib.sha256(original).hexdigest() != BUILDS["iw5sp.exe"][0]:
+        raise ValueError("The original IW5SP image does not match the verified x86 build")
+    pe = pefile.PE(data=original, fast_load=True)
+    opt = pe.OPTIONAL_HEADER
+    if pe.FILE_HEADER.Machine != 0x14C or opt.Magic != 0x10B or opt.ImageBase != 0x400000:
+        raise ValueError("Expected the fixed-base IW5SP x86 image")
+    if opt.DATA_DIRECTORY[5].Size or opt.DllCharacteristics & 0x40:
+        raise ValueError("Unexpected image base relocations")
+
+    candidates = []
+    for section in pe.sections:
+        raw = section.get_data()
+        start_va = opt.ImageBase + section.VirtualAddress
+        for match in re.finditer(rb"(?=[\s\S][\s\S][\x94\x96\xA8\xA9\xB3\xB4]\x00)", raw):
+            value = struct.unpack_from("<I", raw, match.start())[0]
+            candidates.append((start_va + match.start(), value))
+
+    section_start = opt.SizeOfImage
+    last = pe.sections[-1]
+    if section_start != align(last.VirtualAddress + last.Misc_VirtualSize, opt.SectionAlignment):
+        raise ValueError("Expected the new writable section to follow the existing image")
+    section_header = last.get_file_offset() + 40
+    executable_probe = second_command_probe or specops_menu
+    added_headers_size = 80 if executable_probe else 40
+    end_headers = section_header + added_headers_size
+    if end_headers > opt.SizeOfHeaders or any(original[section_header:end_headers]):
+        raise ValueError("No unused section-header space")
+
+    staged = bytearray(original)
+    new_input = opt.ImageBase + section_start
+    decoded = list(client_references(stock))
+    regions = [INPUT_REGION]
+    if include_queue:
+        regions.append(QUEUE_REGION)
+    if include_connection:
+        regions.append(CONNECTION_REGION)
+    if include_client:
+        regions.append(CLIENT_REGION)
+    if include_interface:
+        regions.append(INTERFACE_REGION)
+    if include_local_entities:
+        regions.extend(LOCAL_ENTITY_REGIONS)
+    if include_view_state:
+        regions.extend(VIEW_STATE_REGIONS)
+    if include_target_state:
+        regions.append(TARGET_STATE_REGION)
+    virtual_size = 0
+    for region in regions:
+        _, old_base, stride, destination, *_ = region
+        if destination < virtual_size:
+            raise ValueError("Relocated local data regions overlap")
+        for operand_va, target in checked_operands(pe, decoded, region, candidates).items():
+            offset = pe.get_offset_from_rva(operand_va - opt.ImageBase)
+            struct.pack_into("<I", staged, offset, new_input + destination + target - old_base)
+        virtual_size = destination + 2 * stride
+    if include_interface:
+        clear_rva = INTERFACE_CLEAR_INSTRUCTION - opt.ImageBase
+        stock_clear = bytes.fromhex("68 98 22 00 00 6A 00 68 78 61 96 00 E8 02 1B 2B 00")
+        if pe.get_data(clear_rva, len(stock_clear)) != stock_clear:
+            raise ValueError("The original interface-context reset could not be verified")
+        size_offset = pe.get_offset_from_rva(clear_rva + 1)
+        struct.pack_into("<I", staged, size_offset, 2 * INTERFACE_STRIDE)
+    if two_player_probe:
+        stock_count = bytes.fromhex("C7 05 F0 10 93 00 01 00 00 00")
+        count_rva = LOCAL_COUNT_INSTRUCTION - opt.ImageBase
+        if pe.get_data(count_rva, len(stock_count)) != stock_count:
+            raise ValueError("The original player-count initialization could not be verified")
+        count_offset = pe.get_offset_from_rva(LOCAL_COUNT_IMMEDIATE - opt.ImageBase)
+        struct.pack_into("<I", staged, count_offset, 2)
+    edits = []
+    if guard_interface_events:
+        # A null entry has no action. Continue through the existing loop increment.
+        # The original six-byte alignment instruction leaves room for the null check.
+        edits.extend((
+            (EVENT_LOOP_START, "8D 9B 00 00 00 00 8B 4C 24 14 8B 34 81 0F B6 46 04",
+             "8B 4C 24 14 8B 34 81 85 F6 74 23 0F B6 46 04 90 90"),
+            (EVENT_LOOP_BACKEDGE, "0F 8C 4A FE FF FF", "0F 8C 44 FE FF FF"),
+            (0x61D0B8, "E9 76 01 00 00", "E9 76 01 00 00"),
+            (0x61D233, "8B 44 24 10 40 3B 44 24 18 89 44 24 10",
+             "8B 44 24 10 40 3B 44 24 18 89 44 24 10"),
+        ))
+    if primary_hud_probe:
+        # Limit the local UI asset setup loop. Server and client counts stay at two.
+        edits.append((LOCAL_HUD_INITIALIZATION_LIMIT, "3B 15 F0 10 93 00 0F 9C C1",
+                      "83 FA 01 0F 9C C1 90 90 90"))
+    for address, original_hex, patched_hex in edits:
+        rva = address - opt.ImageBase
+        expected = bytes.fromhex(original_hex)
+        replacement = bytes.fromhex(patched_hex)
+        if len(expected) != len(replacement) or pe.get_data(rva, len(expected)) != expected:
+            raise ValueError(f"Unverified interface instruction at 0x{address:X}")
+        offset = pe.get_offset_from_rva(rva)
+        staged[offset:offset + len(replacement)] = replacement
+
+    render_data = 0
+    if render_probe:
+        if RENDER_PROBE_DATA_OFFSET < virtual_size:
+            raise ValueError("Render probe overlaps relocated player data")
+        render_data = new_input + RENDER_PROBE_DATA_OFFSET
+        virtual_size = RENDER_PROBE_BUFFER_OFFSET + 2 * RENDER_PROBE_VIEW_STRIDE
+    if specops_menu:
+        if MENU_DATA_OFFSET < virtual_size:
+            raise ValueError("Menu data overlaps relocated player or camera data")
+        virtual_size = MENU_DATA_OFFSET + MENU_STORAGE_SIZE
+    camera_save_offset = CAMERA_STATE_SAVE_OFFSET
+    if composite_views:
+        camera_save_offset = max(camera_save_offset, align(virtual_size, 16))
+        virtual_size = camera_save_offset + 2 * NATIVE_PLAYER_STATE_BYTES + GUEST_VIEW_STATE_BYTES
+    if resolve_split_views:
+        # Native model commands reserve space in two adjacent scratch arrays.
+        # Two views can reserve more than either array holds. Keep the allocator
+        # and its per-frame counters, but separate the arrays in both backends.
+        arena_offset = align(virtual_size, 64)
+        model_arenas = {
+            0xCB580: new_input + arena_offset,
+            0xE6580: new_input + arena_offset + SPLIT_MODEL_ARENA_SIZE,
+        }
+        model_edits = [(address, instruction, native_offset, model_arenas[native_offset] - BACKEND_DATA_BASE)
+                       for address, instruction, native_offset in MODEL_ARENA_ADDRESSES]
+        # These two producers clamp their writes to the legacy single-view
+        # capacities. Increase both limits along with their backing arrays.
+        index_start = arena_offset + 2 * SPLIT_MODEL_ARENA_SIZE
+        draw_start = index_start + SPLIT_MODEL_ARENA_SIZE
+        arena_end = draw_start + 2 * SPLIT_MODEL_ARENA_SIZE
+        if arena_end - arena_offset > BACKEND_DATA_STRIDE:
+            raise ValueError("Split-screen model arenas overlap the other backend")
+        for limit, capacity, address, instruction in MODEL_VERTEX_RESERVATIONS:
+            model_edits.extend((
+                (limit, "3D", 0xD400, 2 * 0xD400),
+                (capacity, "B9", 0xD400, 2 * 0xD400),
+                (address, instruction, 0x77180, new_input + index_start - BACKEND_DATA_BASE),
+            ))
+        for limit, capacity, address in MODEL_DRAW_RESERVATIONS:
+            model_edits.extend((
+                (limit, "3D", 0x2680, 2 * 0x2680),
+                (capacity, "B9", 0x2680, 2 * 0x2680),
+                (address, "8D 84 40", 0x12330, (new_input + draw_start - BACKEND_DATA_BASE) // 8),
+            ))
+        for address, instruction, native_offset, relocated in model_edits:
+            rva = address - opt.ImageBase
+            prefix = bytes.fromhex(instruction)
+            expected = prefix + struct.pack("<I", native_offset)
+            if pe.get_data(rva, len(expected)) != expected:
+                raise ValueError(f"Unverified model arena address at 0x{address:X}")
+            offset = pe.get_offset_from_rva(rva + len(prefix))
+            struct.pack_into("<I", staged, offset, relocated)
+        virtual_size = BACKEND_DATA_STRIDE + arena_end
+    # A read/write, non-executable PE section with zero backing on disk.
+    struct.pack_into("<8sIIIIIIHHI", staged, section_header, INPUT_SECTION, virtual_size,
+                     section_start, 0, 0, 0, 0, 0, 0, 0xC0000080)
+    image_size = align(section_start + virtual_size, opt.SectionAlignment)
+    section_count = pe.FILE_HEADER.NumberOfSections + 1
+    if executable_probe:
+        code_rva = image_size
+        code_va = opt.ImageBase + code_rva
+        code = b""
+        guest_input_address = 0
+        spawn_select_address = 0
+        if composite_views:
+            compositor = assemble_native_component(code_va + SPLIT_COMPOSITOR_ENTRY,
+                                                   "split_view_present.cpp", "compose_split_view")
+            guest_input_offset = align(SPLIT_COMPOSITOR_ENTRY + len(compositor), 16)
+            guest_input_address = code_va + guest_input_offset
+            guest_input = assemble_native_component(guest_input_address,
+                                                    "split_guest_input.cpp", "build_guest_input")
+            spawn_select_offset = align(guest_input_offset + len(guest_input), 16)
+            spawn_select_address = code_va + spawn_select_offset
+            spawn_select = assemble_native_component(spawn_select_address,
+                                                     "split_spawn_select.cpp", "handle_split_spawn")
+        if second_command_probe:
+            connection = new_input + CONNECTION_OFFSET + CONNECTION_STRIDE + 8
+            client = new_input + CLIENT_OFFSET + CLIENT_STRIDE
+            code = assemble_command_probe(code_va, connection, client, pulse_after_spawn, render_data,
+                                          shared_render_context, resolve_split_views, capture_split_frames,
+                                          independent_input_probe, native_view_partition, alternate_views,
+                                          composite_views, camera_save_offset, guest_input_address,
+                                          new_input + MENU_DATA_OFFSET if specops_menu else 0,
+                                          spawn_select_address)
+        if composite_views:
+            if len(code) > SPLIT_COMPOSITOR_ENTRY:
+                raise ValueError("The command probe overlaps the compositor")
+            code += b"\xCC" * (SPLIT_COMPOSITOR_ENTRY - len(code))
+            code += compositor
+            code += b"\xCC" * (guest_input_offset - len(code))
+            code += guest_input
+            code += b"\xCC" * (spawn_select_offset - len(code))
+            code += spawn_select
+        if specops_menu:
+            menu_offset = align(len(code), 16)
+            menu_address = code_va + menu_offset
+            code += b"\xCC" * (menu_offset - len(code))
+            code += assemble_menu_probe(menu_address, new_input + MENU_DATA_OFFSET)
+            menu_rva = MENU_OPEN - opt.ImageBase
+            if pe.get_data(menu_rva, 7) != bytes.fromhex("51 53 55 56 33 ED 57"):
+                raise ValueError("The original menu-open entry could not be verified")
+            hook = pe.get_offset_from_rva(menu_rva)
+            staged[hook:hook + 7] = b"\xE9" + struct.pack("<i", menu_address - MENU_OPEN - 5) + b"\x90\x90"
+            join_rva = MENU_JOIN_FRAME - opt.ImageBase
+            if pe.get_data(join_rva, 6) != bytes.fromhex("8B 4C 24 08 8B C1"):
+                raise ValueError("The original UI frame entry could not be verified")
+            join_hook = pe.get_offset_from_rva(join_rva)
+            join_distance = menu_address + MENU_JOIN_ENTRY - MENU_JOIN_FRAME - 5
+            staged[join_hook:join_hook + 6] = b"\xE9" + struct.pack("<i", join_distance) + b"\x90"
+        raw_start = align(len(staged), opt.FileAlignment)
+        raw_size = align(len(code), opt.FileAlignment)
+        staged.extend(bytes(raw_start - len(staged)))
+        staged.extend(code)
+        staged.extend(bytes(raw_size - len(code)))
+        struct.pack_into("<8sIIIIIIHHI", staged, section_header + 40, COMMAND_PROBE_SECTION,
+                         len(code), code_rva, raw_size, raw_start, 0, 0, 0, 0, 0x60000020)
+        image_size = align(code_rva + len(code), opt.SectionAlignment)
+        section_count += 1
+        struct.pack_into("<I", staged, opt.get_field_absolute_offset("SizeOfCode"), opt.SizeOfCode + raw_size)
+        if second_command_probe:
+            tail_rva = COMMAND_FRAME_TAIL - opt.ImageBase
+            if pe.get_data(tail_rva - 2, 7) != bytes.fromhex("33 C0 E9 91 88 17 00"):
+                raise ValueError("The original P1 command-frame tail could not be verified")
+            struct.pack_into("<i", staged, pe.get_offset_from_rva(tail_rva + 1),
+                             code_va - (COMMAND_FRAME_TAIL + 5))
+        if render_probe:
+            render_rva = WORLD_VIEW_CALL - opt.ImageBase
+            if pe.get_data(render_rva, 5) != bytes.fromhex("E8 1D 63 04 00"):
+                raise ValueError("The native world render call could not be verified")
+            struct.pack_into("<i", staged, pe.get_offset_from_rva(render_rva + 1),
+                             code_va + RENDER_PROBE_ENTRY - (WORLD_VIEW_CALL + 5))
+            error_rva = RENDER_RESOURCE_ERROR - opt.ImageBase
+            if pe.get_data(error_rva, 11) != bytes.fromhex("8B 44 24 08 8B 0C 85 2C 35 1D 02"):
+                raise ValueError("The native render resource error entry could not be verified")
+            error_offset = pe.get_offset_from_rva(error_rva)
+            entry = RENDER_PROBE_BINDING_TRACE_ENTRY if resolve_split_views else RENDER_PROBE_ERROR_ENTRY
+            jump = code_va + entry - (RENDER_RESOURCE_ERROR + 5)
+            staged[error_offset:error_offset + 11] = b"\xe9" + struct.pack("<i", jump) + b"\x90" * 6
+        if resolve_split_views:
+            target_rva = WORLD_VIEW_TARGET_INIT - opt.ImageBase
+            if pe.get_data(target_rva, 10) != bytes.fromhex("C7 83 80 09 00 00 10 00 00 00"):
+                raise ValueError("The native world target initialization could not be verified")
+            target_offset = pe.get_offset_from_rva(target_rva)
+            jump = code_va + RENDER_PROBE_RESOLVE_ENTRY - (WORLD_VIEW_TARGET_INIT + 5)
+            staged[target_offset:target_offset + 10] = b"\xE9" + struct.pack("<i", jump) + b"\x90" * 5
+        if resolve_split_views or composite_views:
+            present_rva = WORLD_PRESENT_RESULT - opt.ImageBase
+            if pe.get_data(present_rva, 10) != bytes.fromhex("89 45 EC C7 45 FC FF FF FF FF"):
+                raise ValueError("The native swap-chain response could not be verified")
+            present_offset = pe.get_offset_from_rva(present_rva)
+            jump = code_va + RENDER_PROBE_PRESENT_ENTRY - (WORLD_PRESENT_RESULT + 5)
+            staged[present_offset:present_offset + 10] = b"\xE9" + struct.pack("<i", jump) + b"\x90" * 5
+            postfx_rva = WORLD_POSTFX_PASS - opt.ImageBase
+            if pe.get_data(postfx_rva, 8) != bytes.fromhex("83 C4 38 E8 B9 2C F8 FF"):
+                raise ValueError("The native world postprocessing transition could not be verified")
+            postfx_offset = pe.get_offset_from_rva(postfx_rva)
+            jump = code_va + RENDER_PROBE_POSTFX_ENTRY - (WORLD_POSTFX_PASS + 5)
+            staged[postfx_offset:postfx_offset + 8] = b"\xE9" + struct.pack("<i", jump) + b"\x90" * 3
+        if composite_views:
+            builtin_rva = SCRIPT_SPLIT_SCREEN_BUILTIN - opt.ImageBase
+            if pe.get_data(builtin_rva, 12) != struct.pack("<3I", 0x11F, 0x5DEA10, 0):
+                raise ValueError("The native issplitscreen script builtin could not be verified")
+            builtin_pointer = pe.get_offset_from_rva(builtin_rva + 4)
+            struct.pack_into("<I", staged, builtin_pointer, code_va + SCRIPT_SPLIT_SCREEN_ENTRY)
+            for site, stock_instruction, entry in (
+                (NATIVE_GAME_FRAME, "E8 F4 FD FF FF", CAMERA_SCOPE_ENTRY),
+                (NATIVE_CAMERA_STATE_LOAD, "A1 90 4C 98 00", CAMERA_SELECT_ENTRY),
+                (NATIVE_SCENE_VIEWER, "E8 72 6E 13 00", CAMERA_VIEWER_ENTRY),
+                (NATIVE_ACTOR_VIEWER, "E8 BA 04 06 00", CAMERA_VIEWER_ENTRY),
+                (NATIVE_SCENE_EFFECTS, "E8 FD E8 0C 00", CAMERA_EFFECTS_ENTRY),
+                (NATIVE_SOUND_LISTENER, "E8 34 4F 07 00", CAMERA_LISTENER_ENTRY),
+                (NATIVE_CALC_FOV_TAN, "E8 CE 05 FA FF", CAMERA_FOV_ENTRY),
+                (NATIVE_CLIENT_SPAWN_SELECT, "E8 39 A9 02 00", CLIENT_SPAWN_POINT_ENTRY),
+                (NATIVE_CLIENT_END_FRAME, "E8 7B CB F2 FF", CLIENT_END_FRAME_ENTRY),
+                (0x54C5FC, "E8 5F F3 01 00", PRIMARY_PREDICTION_ENTRY),
+                (0x4C3044, "E8 27 5E FF FF", PRIMARY_POST_PREDICTION_ENTRY),
+            ):
+                original_instruction = bytes.fromhex(stock_instruction)
+                rva = site - opt.ImageBase
+                if pe.get_data(rva, 5) != original_instruction:
+                    raise ValueError(f"Unverified split-screen call site at 0x{site:X}")
+                offset = pe.get_offset_from_rva(rva)
+                opcode = b"\xE8" if original_instruction[0] == 0xE8 else b"\xE9"
+                jump = code_va + entry - (site + 5)
+                staged[offset:offset + 5] = opcode + struct.pack("<i", jump)
+            # Only skip entity 0 (self) in Client 0 snapshots; transmit entity 1..N (P2+) so CG_Player draws them.
+            snap_rva = NATIVE_SNAPSHOT_PLAYER_FILTER - opt.ImageBase
+            if pe.get_data(snap_rva, 5) != bytes.fromhex("3B C5 0F 9C C1"):
+                raise ValueError("Unverified snapshot player filter instruction")
+            snap_off = pe.get_offset_from_rva(snap_rva)
+            staged[snap_off:snap_off + 5] = bytes.fromhex("85 C0 0F 94 C1")
+            # Upgrade G_InitGame local count init to also force solo_play=0 & ui_online_coop=0 in local Survival.
+            if two_player_probe:
+                ginit_rva = LOCAL_COUNT_INSTRUCTION - opt.ImageBase
+                ginit_off = pe.get_offset_from_rva(ginit_rva)
+                ginit_jump = code_va + G_INIT_GAME_ENTRY - (LOCAL_COUNT_INSTRUCTION + 5)
+                staged[ginit_off:ginit_off + 10] = b"\xE8" + struct.pack("<i", ginit_jump) + b"\x90" * 5
+            exclude_rva = NATIVE_ENTITY_EXCLUDE - opt.ImageBase
+            exclude_expected = bytes.fromhex("A9 00 00 00 10 74 04 85 DB 74 60 A9 00 00 00 20 74 05 83 FB 01 74 54")
+            if pe.get_data(exclude_rva, len(exclude_expected)) != exclude_expected:
+                raise ValueError("The native entity visibility flags could not be verified")
+            exclude_offset = pe.get_offset_from_rva(exclude_rva)
+            exclude_jump = code_va + CAMERA_ENTITY_EXCLUDE_ENTRY - (NATIVE_ENTITY_EXCLUDE + 5)
+            staged[exclude_offset:exclude_offset + len(exclude_expected)] = (
+                b"\xE9" + struct.pack("<i", exclude_jump) + b"\x90" * (len(exclude_expected) - 5)
+            )
+            shutdown_rva = RENDER_TARGET_SHUTDOWN - opt.ImageBase
+            expected = bytes.fromhex("56 57 33 FF 39 3D F4 05 1D 02")
+            if pe.get_data(shutdown_rva, len(expected)) != expected:
+                raise ValueError("The native render-target shutdown could not be verified")
+            offset = pe.get_offset_from_rva(shutdown_rva)
+            jump = code_va + COMPOSITOR_SHUTDOWN_ENTRY - (RENDER_TARGET_SHUTDOWN + 5)
+            staged[offset:offset + len(expected)] = b"\xe9" + struct.pack("<i", jump) + b"\x90" * 5
+            reset_rva = WORLD_FRAME_RESET - opt.ImageBase
+            if pe.get_data(reset_rva, 6) != bytes.fromhex("89 98 48 19 04 00"):
+                raise ValueError("The native frame reset could not be verified")
+            offset = pe.get_offset_from_rva(reset_rva)
+            jump = code_va + RENDER_PROBE_FRAME_ENTRY - (WORLD_FRAME_RESET + 5)
+            staged[offset:offset + 6] = b"\xE9" + struct.pack("<i", jump) + b"\x90"
+        if capture_split_frames or composite_views:
+            capture_rva = WORLD_PRESENT_BUFFER - opt.ImageBase
+            if pe.get_data(capture_rva, 6) != bytes.fromhex("8B 80 FC 05 1D 02"):
+                raise ValueError("The native swap-chain load could not be verified")
+            capture_offset = pe.get_offset_from_rva(capture_rva)
+            jump = code_va + RENDER_PROBE_CAPTURE_ENTRY - (WORLD_PRESENT_BUFFER + 5)
+            staged[capture_offset:capture_offset + 6] = b"\xE9" + struct.pack("<i", jump) + b"\x90"
+
+
+    struct.pack_into("<H", staged, pe.FILE_HEADER.get_field_absolute_offset("NumberOfSections"),
+                     section_count)
+    for field, value in (
+        ("SizeOfImage", image_size),
+        ("SizeOfUninitializedData", opt.SizeOfUninitializedData + virtual_size),
+    ):
+        struct.pack_into("<I", staged, opt.get_field_absolute_offset(field), value)
+
+    staged_pe = pefile.PE(data=bytes(staged), fast_load=True)
+    added = staged_pe.sections[len(pe.sections)]
+    if (added.Name.rstrip(b"\0") != INPUT_SECTION or added.VirtualAddress != section_start or
+            added.Misc_VirtualSize != virtual_size or added.SizeOfRawData != 0 or
+            added.Characteristics != 0xC0000080):
+        raise ValueError("The test section did not round-trip through the PE parser")
+    if executable_probe:
+        executable = staged_pe.sections[-1]
+        if (executable.Name.rstrip(b"\0") != COMMAND_PROBE_SECTION or executable.VirtualAddress != code_rva or
+                executable.Characteristics != 0x60000020 or executable.get_data()[:len(code)] != code):
+            raise ValueError("The command-probe section did not round-trip through the PE parser")
+    struct.pack_into("<I", staged, opt.get_field_absolute_offset("CheckSum"),
+                     staged_pe.generate_checksum())
+    return bytes(staged), new_input
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stock", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--command-queues", action="store_true",
+                        help="also relocate the local command and snapshot queues")
+    parser.add_argument("--connection-state", action="store_true",
+                        help="also relocate the local connection blocks (requires --command-queues)")
+    parser.add_argument("--client-state", action="store_true",
+                        help="also relocate client state and user-command history (requires --connection-state)")
+    parser.add_argument("--two-player-probe", action="store_true",
+                        help="test local server admission for two players in an isolated copy")
+    parser.add_argument("--interface-state", action="store_true",
+                        help="also relocate and clear two interface contexts (requires --client-state)")
+    parser.add_argument("--guard-interface-events", action="store_true",
+                        help="skip unassigned menu event entries (requires --interface-state)")
+    parser.add_argument("--primary-hud-probe", action="store_true",
+                        help="test two-player admission with local HUD asset initialization limited to P1")
+    parser.add_argument("--local-entities", action="store_true",
+                        help="also relocate the local entity pools and list heads")
+    parser.add_argument("--view-state", action="store_true",
+                        help="also relocate indexed view perturbation state, counters and history")
+    parser.add_argument("--target-state", action="store_true",
+                        help="also relocate the per-client target state")
+    parser.add_argument("--second-command-probe", action="store_true",
+                        help="send a short diagnostic sequence to an active second local client")
+    parser.add_argument("--pulse-after-spawn", action="store_true",
+                        help="delay and pace the diagnostic sequence past the initial Resistance descent")
+    parser.add_argument("--independent-input-probe", action="store_true",
+                        help="keep P2's command clock active and exercise each player separately")
+    parser.add_argument("--render-probe", action="store_true",
+                        help="submit two camera views in a local Survival match")
+    parser.add_argument("--shared-render-context", action="store_true",
+                        help="compare two cameras with the same local graphics context")
+    parser.add_argument("--resolve-split-views", action="store_true",
+                        help="bind the native resolved scene for both Survival views and their postprocessing")
+    parser.add_argument("--capture-split-frames", action="store_true",
+                        help="save the diagnostic swap chain during descent and landing")
+    parser.add_argument("--native-view-partition", action="store_true",
+                        help="exercise the native secondary view backend path")
+    parser.add_argument("--alternate-views", action="store_true",
+                        help="render one native camera per frame to isolate the two-view crash")
+    parser.add_argument("--composite-views", action="store_true",
+                        help="show both alternating cameras in independent screen halves")
+    parser.add_argument("--specops-menu", action="store_true",
+                        help="add the native Spec Ops profile, split-screen entry and local join menus")
+    args = parser.parse_args()
+    try:
+        stock, output = args.stock.resolve(strict=True), args.output.resolve()
+        if output.name.lower() != "iw5sp.exe" or output.is_relative_to(stock.parent):
+            raise ValueError("Choose iw5sp.exe in a directory outside the original installation")
+        payload, address = build_input_test(stock, args.command_queues, args.connection_state,
+                                            args.client_state, args.two_player_probe, args.interface_state,
+                                            args.guard_interface_events, args.primary_hud_probe,
+                                            args.local_entities, args.view_state, args.target_state,
+                                            args.second_command_probe, args.pulse_after_spawn,
+                                            args.render_probe, args.shared_render_context,
+                                            args.specops_menu, args.resolve_split_views, args.capture_split_frames,
+                                            args.independent_input_probe, args.native_view_partition,
+                                            args.alternate_views, args.composite_views)
+        with output.open("xb") as file:
+            file.write(payload)
+        print(f"Built {output}")
+        print(f"P1 input 0x{address:08X}, P2 input 0x{address + INPUT_STRIDE:08X}")
+        if args.command_queues:
+            print(f"P1 queue 0x{address + QUEUE_OFFSET:08X}, "
+                  f"P2 queue 0x{address + QUEUE_OFFSET + QUEUE_STRIDE:08X}")
+        if args.connection_state:
+            print(f"P1 connection 0x{address + CONNECTION_OFFSET:08X}, "
+                  f"P2 connection 0x{address + CONNECTION_OFFSET + CONNECTION_STRIDE:08X}")
+        if args.client_state:
+            print(f"P1 client 0x{address + CLIENT_OFFSET:08X}, "
+                  f"P2 client 0x{address + CLIENT_OFFSET + CLIENT_STRIDE:08X}")
+        if args.interface_state:
+            print(f"P1 interface 0x{address + INTERFACE_OFFSET:08X}, "
+                  f"P2 interface 0x{address + INTERFACE_OFFSET + INTERFACE_STRIDE:08X}")
+        if args.local_entities:
+            pool = address + LOCAL_ENTITY_POOL_OFFSET
+            print(f"P1 local entity pool 0x{pool:08X}, "
+                  f"P2 local entity pool 0x{pool + LOCAL_ENTITY_POOL_STRIDE:08X}")
+        if args.view_state:
+            view = address + VIEW_STATE_OFFSET
+            print(f"P1 view perturbation state 0x{view:08X}, "
+                  f"P2 view perturbation state 0x{view + VIEW_STATE_STRIDE:08X}")
+        if args.target_state:
+            target = address + TARGET_STATE_OFFSET
+            print(f"P1 local target state 0x{target:08X}, "
+                  f"P2 local target state 0x{target + TARGET_STATE_STRIDE:08X}")
+        print(f"SHA-256 {hashlib.sha256(payload).hexdigest()}")
+    except (OSError, ValueError, pefile.PEFormatError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()

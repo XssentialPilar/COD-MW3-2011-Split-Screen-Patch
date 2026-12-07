@@ -1,0 +1,23 @@
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Build artifacts & compiled binaries (attached to GitHub Releases instead)
+*.exe
+*.dll
+*.o
+*.obj
+*.bin
+*.pdb
+*.dmp
+*.lnk
+
+# Game assets & local test labs
+*.bmp
+*.png
+*.jpg
+*.jsonl
+* lab/
+* verification/
+mw3_splitscreen_backup/
