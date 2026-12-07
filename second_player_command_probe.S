@@ -152,9 +152,12 @@
     .equ VM_DIAG_P2, RENDER_PROBE_DATA + 516
     .equ PREDICTED_ENT_SAVE, RENDER_PROBE_DATA + 548
     .equ GUEST_INPUT_STATE, RENDER_PROBE_DATA + 560
-    .equ SPAWN_STATE, RENDER_PROBE_DATA + 688
-    .equ GUEST_LISTENER, RENDER_PROBE_DATA + 720
-    .equ P1_FASTPATH_FLAG, RENDER_PROBE_DATA + 784
+    .equ SPAWN_STATE, RENDER_PROBE_DATA + 800
+    .equ GUEST_LISTENER, RENDER_PROBE_DATA + 832
+    .equ P1_FASTPATH_FLAG, RENDER_PROBE_DATA + 896
+    .equ SAVED_MAXFPS, RENDER_PROBE_DATA + 900
+    .equ SAVED_MAXFPS_VALID, RENDER_PROBE_DATA + 904
+    .equ SAVED_ANTILAG, RENDER_PROBE_DATA + 908
     .equ GUEST_SNAPSHOT, CAMERA_STATE_SAVE + NATIVE_PLAYER_STATE_BYTES
     .equ GUEST_VIEW, GUEST_SNAPSHOT + NATIVE_PLAYER_STATE_BYTES
     .equ GUEST_SNAPSHOT_READY, GUEST_VIEW + 0x5f0
@@ -697,6 +700,14 @@
     mov eax, COMPOSITOR_ADDRESS
     call eax
     add esp, 16
+    cmp dword ptr [FRAME_TRACE], 2      # skip_present (Camera 0 waiting for Camera 1)?
+    jne .Lcontinue_present_capture
+    popad
+    popfd
+    mov dword ptr [ebp - 0x14], 0       # S_OK
+    mov dword ptr [ebp - 4], -1         # Close SEH state identically to 0x691efd
+    jmp .Lorigin + (0x691f25 - PROBE_BASE)
+.Lcontinue_present_capture:
 #endif
 #if CAPTURE_SPLIT_FRAMES
 #if COMPOSITE_VIEWS
@@ -893,17 +904,8 @@
     cmp dword ptr [GUEST_SNAPSHOT + PLAYER_NUMBER], 1
     jne .Lcamera_selected
 
-    # Prevent alternating split-screen slow-motion: raise low com_maxfps cap (1..119) to 120.
-    mov eax, dword ptr [0x176b540]
-    test eax, eax
-    jz .Lfps_ok
-    mov ecx, dword ptr [eax + 0xc]
-    test ecx, ecx
-    jle .Lfps_ok
-    cmp ecx, 120
-    jae .Lfps_ok
-    mov dword ptr [eax + 0xc], 120
-.Lfps_ok:
+    # Configure uncapped FPS, frametime guard & zero-ping close-range hitboxes
+    call .Lsplit_setup_timing
     mov eax, dword ptr [RENDER_PROBE_DATA]
     xor ebx, ebx
     cmp eax, dword ptr [RENDER_PROBE_DATA + 8]
@@ -941,6 +943,9 @@
     mov ecx, NATIVE_PLAYER_STATE_BYTES / 4
     cld
     rep movsd
+    test ebx, ebx
+    jz .Linstall_scene_owner
+    call .Loverlay_p2_aim
 .Linstall_scene_owner:
     call .Lfinalize_guest_viewmodel
     inc dword ptr [CAMERA_APPLICATIONS + ebx * 4]
@@ -986,11 +991,17 @@
     cmp dword ptr [CAMERA_SCOPE], 2
     je .Lupdate_guest_listener
     cmp dword ptr [CAMERA_SCOPE], 1
-    jne .Lclear_guest_listener
+    jne .Lcheck_listener_active
     inc dword ptr [PRIMARY_LISTENER_UPDATES]
     jmp .Lorigin + (0x4a1830 - PROBE_BASE)
+.Lcheck_listener_active:
+    cmp dword ptr [0x9310f0], 2
+    jne .Lclear_guest_listener
+    cmp dword ptr [P2_CONNECTION_STATE], 6
+    je .Lkeep_guest_listener
 .Lclear_guest_listener:
     mov byte ptr [GUEST_LISTENER + 0x38], 0
+.Lkeep_guest_listener:
     jmp .Lorigin + (0x4a1830 - PROBE_BASE)
 .Lupdate_guest_listener:
     pushad
@@ -1222,19 +1233,24 @@
     mov byte ptr [GUEST_VIEW + 0x150 + 2], 0x10
     mov byte ptr [GUEST_VIEW + 0x1b0 + 2], 0x10
 .Lcopy_guest_snapshot:
+    # Skip redundant 44KB memcpy when P2's server commandTime hasn't changed since last frame
+    cmp dword ptr [GUEST_SNAPSHOT_READY], 0
+    je .Ldo_copy_guest_snapshot
+    cmp eax, dword ptr [GUEST_SNAPSHOT]
+    je .Lskip_copy_guest_snapshot
+.Ldo_copy_guest_snapshot:
     mov edi, GUEST_SNAPSHOT
     mov ecx, NATIVE_PLAYER_STATE_BYTES / 4
     cld
     rep movsd
-    pop edi
-    pop esi
     mov dword ptr [GUEST_SNAPSHOT_READY], 1
-    # Populate J2's own velocity, stance and weapon metadata without
-    # applying its commands to the shared PC playerState.
     push GUEST_SNAPSHOT
     push 1
     call .Lorigin + (0x43d4e0 - PROBE_BASE)
     add esp, 8
+.Lskip_copy_guest_snapshot:
+    pop edi
+    pop esi
     inc dword ptr [RENDER_PROBE_DATA + 228]
     ret
 .Lpost_prediction_done:
@@ -1370,6 +1386,7 @@
 
 .Lapply_hud_aspect:
     # Keep UI / pause screens unscaled; compensate 2:1 vertical stretch only for live HUD.
+    # ScreenPlacement is EXACTLY 0x6C bytes (27 dwords) — 0xB4DCFC is safeArea_horizontal!
     call .Lis_ui_active
     test eax, eax
     jnz .Lhud_aspect_done
@@ -1377,17 +1394,19 @@
     jne .Lhud_aspect_done
     mov esi, 0xb4dc90
     mov edi, SCRPLACE_VIEW_SAVE
-    mov ecx, 0x70 / 4
+    mov ecx, 0x6c / 4
     cld
     rep movsd
     mov esi, 0xb4dd70
     mov edi, SCRPLACE_FULL_SAVE
-    mov ecx, 0x70 / 4
+    mov ecx, 0x6c / 4
     rep movsd
     mov dword ptr [SCRPLACE_SAVED_FLAG], 1
     mov esi, 0xb4dc90
+    xor ebx, ebx
     call .Lscale_scrplace_struct
     mov esi, 0xb4dd70
+    mov ebx, 1
     call .Lscale_scrplace_struct
 .Lhud_aspect_done:
     ret
@@ -1395,7 +1414,7 @@
 .Lscale_scrplace_struct:
     pushad
     push 0
-    push 0
+    push ebx                             # isFullPlacement (0=View, 1=Full)
     push esi
     push 4                               # mode 4: applyUniversalSplitHud
     mov eax, AUDIO_HUD_ADDRESS
@@ -1450,12 +1469,12 @@
     je .Lhud_aspect_done
     mov esi, SCRPLACE_VIEW_SAVE
     mov edi, 0xb4dc90
-    mov ecx, 0x70 / 4
+    mov ecx, 0x6c / 4
     cld
     rep movsd
     mov esi, SCRPLACE_FULL_SAVE
     mov edi, 0xb4dd70
-    mov ecx, 0x70 / 4
+    mov ecx, 0x6c / 4
     rep movsd
     mov dword ptr [SCRPLACE_SAVED_FLAG], 0
     ret
@@ -1620,7 +1639,7 @@
 .Lg_init_local_coop:
     # Completely decouple Solo Play from Split Screen:
     # Only admit 2 local players when online==0, map is so_survival_*, AND
-    # either user explicitly entered Split Screen (splitSessionActive!=0) OR solo_play==0.
+    # user explicitly entered Split Screen (splitSessionActive!=0) or splitscreen dvar==1.
     mov dword ptr [0x9310f0], 1
     pushfd
     pushad
@@ -1630,6 +1649,22 @@
     cld
     rep stosd
     mov byte ptr [GUEST_LISTENER + 0x38], 0
+    # Restore com_maxfps and g_singleplayerAntilag cleanly before checking split admission
+    cmp dword ptr [SAVED_MAXFPS_VALID], 0
+    je .Lg_init_check_antilag
+    mov eax, dword ptr [0x176b540]
+    test eax, eax
+    jz .Lg_init_clear_maxfps
+    mov ecx, dword ptr [SAVED_MAXFPS]
+    mov dword ptr [eax + 0xc], ecx
+.Lg_init_clear_maxfps:
+    mov dword ptr [SAVED_MAXFPS_VALID], 0
+.Lg_init_check_antilag:
+    mov eax, dword ptr [0x12cfb70]
+    test eax, eax
+    jz .Lg_init_check_mode
+    mov byte ptr [eax + 0xc], 1
+.Lg_init_check_mode:
     cmp byte ptr [0xa98aac], 0
     jne .Lg_init_done
     mov eax, dword ptr [0x1e06e80]
@@ -1644,16 +1679,26 @@
     jne .Lg_init_done
     cmp dword ptr [eax + 8], 0x5f6c6176   # "val_"
     jne .Lg_init_done
+    # Explicit dvar "splitscreen" == 1?
+    mov edi, 0x8441dc                      # "splitscreen"
+    call .Lorigin + (0x62abe0 - PROBE_BASE)
+    test eax, eax
+    jz .Lg_init_check_menu
+    cmp byte ptr [eax + 0xc], 0
+    jne .Lg_init_enable_split
+.Lg_init_check_menu:
 #if MENU_DATA_ADDRESS
     cmp dword ptr [MENU_DATA_ADDRESS + 64], 0
     jne .Lg_init_enable_split
-#endif
+    jmp .Lg_init_done                      # Menu UI active: NEVER hijack Solo Play on solo_play==0!
+#else
     mov edi, 0x857e4c                      # Dvar_FindVar("solo_play")
     call .Lorigin + (0x62abe0 - PROBE_BASE)
     test eax, eax
     jz .Lg_init_done
     cmp byte ptr [eax + 0xc], 0
-    jne .Lg_init_done                      # solo_play == 1 -> stay 100% single-player!
+    jne .Lg_init_done
+#endif
 .Lg_init_enable_split:
     mov dword ptr [0x9310f0], 2
     push 0
@@ -1753,7 +1798,16 @@
     ret
 
     .org KEY_FILTER_ENTRY, 0xcc
-.Lfilter_guest_keys:
+.Lfilter_guest_keys_down:
+    pushfd
+    push 0xE0000000                      # P2 keyboard filter + WM_KEYDOWN
+    jmp .Lfilter_guest_keys_common
+
+    .org KEY_FILTER_UP_ENTRY, 0xcc
+.Lfilter_guest_keys_up:
+    pushfd
+    push 0xC0000000                      # P2 keyboard filter + WM_KEYUP
+.Lfilter_guest_keys_common:
     # Hooked from MainWndProc MapKey calls (0x401d55 WM_KEYDOWN, 0x401d8c WM_KEYUP):
     # edx = wParam (VK), eax = lParam. Swallow P2 dedicated keys during live split-screen!
     push edx
@@ -1768,8 +1822,9 @@
     jne .Lkey_pass_through
     mov eax, dword ptr [esp]             # lParam
     mov edx, dword ptr [esp + 4]         # VK
+    mov ecx, dword ptr [esp + 8]         # filter flags (0xE0000000 or 0xC0000000)
     push 0
-    push 0xC0000000                      # flags: P2 keyboard filter mode
+    push ecx
     push 0
 #if MENU_DATA_ADDRESS
     push dword ptr [MENU_DATA_ADDRESS + 40]
@@ -1785,12 +1840,15 @@
     add esp, 32
     test eax, eax
     jz .Lkey_pass_through
-    add esp, 8
+    add esp, 12                          # Drop saved eax, edx, filter flags
+    popfd
     xor eax, eax                         # Return al=0 -> MainWndProc ignores key for P1!
     ret
 .Lkey_pass_through:
     pop eax
     pop edx
+    add esp, 4                           # Drop filter flags
+    popfd
     jmp .Lorigin + (0x62fd70 - PROBE_BASE)
 
     .org SND_DIST_SQ_ENTRY, 0xcc
@@ -1849,9 +1907,208 @@
     mov ecx, dword ptr [esp + 0x20]
     jmp .Lorigin + (0x47fd47 - PROBE_BASE)
 
+    .org SND_NEAREST_DIST_ENTRY, 0xcc
+.Lsnd_nearest_dist:
+    # Drop-in replacement for Vec3Distance(origin, 0x28168f8) in SND_Attenuate (0x4147ab),
+    # SND_GetChannelVolume (0x62d3b0), and SND_StartAliasSample (0x6b269a).
+    cmp byte ptr [GUEST_LISTENER + 0x38], 0
+    je .Lsnd_dist_native
+    push eax
+    push ecx
+    push edx
+    sub esp, 4
+    mov edx, esp                         # out float*
+    push edx
+    push GUEST_LISTENER
+    push dword ptr [esp + 28]            # arg0: soundOrigin
+    push 6                               # mode 6: nearestListenerDist
+    mov eax, AUDIO_HUD_ADDRESS
+    call eax
+    add esp, 16
+    fld dword ptr [esp]
+    add esp, 4
+    pop edx
+    pop ecx
+    pop eax
+    ret
+.Lsnd_dist_native:
+    jmp .Lorigin + (0x442f80 - PROBE_BASE)
+
+    .org SND_IS_IN_RANGE_ENTRY, 0xcc
+.Lsnd_is_in_range_dist:
+    # Hooked at 0x6b2bfc inside SND_IsInRange: computes nearest active listener distSq
+    # into [esp] without clobbering edx (origin), ecx (alias), or eax (flags).
+    cmp byte ptr [GUEST_LISTENER + 0x38], 0
+    je .Lsnd_in_range_stock
+    pushfd
+    push eax
+    push ecx
+    push edx
+    mov eax, esp
+    add eax, 16                          # caller [esp] holds distSq
+    push eax
+    push GUEST_LISTENER
+    push edx                             # origin
+    push 1                               # mode 1: nearestListenerDistSq
+    mov eax, AUDIO_HUD_ADDRESS
+    call eax
+    add esp, 16
+    pop edx
+    pop ecx
+    pop eax
+    popfd
+    jmp .Lorigin + (0x6b2c41 - PROBE_BASE)
+.Lsnd_in_range_stock:
+    fld dword ptr [0x28168f8]
+    jmp .Lorigin + (0x6b2c02 - PROBE_BASE)
+
+    .org SND_STOP_OLDEST_ENTRY, 0xcc
+.Lsnd_stop_oldest_dist:
+    # Hooked at 0x6b23b7 inside SND_StopOldest: compares nearest-listener distSq
+    # for candidate [edi+0x10] (st(1)) vs active channel [eax+0x2818024] (st(0)).
+    cmp byte ptr [GUEST_LISTENER + 0x38], 0
+    je .Lsnd_stop_oldest_stock
+    pushfd
+    push eax
+    push ecx
+    push edx
+    sub esp, 8
+    lea ecx, [edi + 0x10]
+    lea edx, [esp]                       # dCandSq at [esp+0]
+    push edx
+    push GUEST_LISTENER
+    push ecx
+    push 1
+    mov edx, AUDIO_HUD_ADDRESS
+    call edx
+    add esp, 16
+    mov eax, dword ptr [esp + 16]        # caller eax (channelIdx * 0x10c)
+    lea ecx, [eax + 0x2818024]
+    lea edx, [esp + 4]                   # dChanSq at [esp+4]
+    push edx
+    push GUEST_LISTENER
+    push ecx
+    push 1
+    mov edx, AUDIO_HUD_ADDRESS
+    call edx
+    add esp, 16
+    fld dword ptr [esp]                  # st(1): candDistSq
+    fld dword ptr [esp + 4]              # st(0): chanDistSq
+    add esp, 8
+    pop edx
+    pop ecx
+    pop eax
+    popfd
+    jmp .Lorigin + (0x6b2456 - PROBE_BASE)
+.Lsnd_stop_oldest_stock:
+    fld dword ptr [0x28168f8]
+    jmp .Lorigin + (0x6b23bd - PROBE_BASE)
+
+    .org SND_RESET_LISTENER_ENTRY, 0xcc
+.Lsnd_reset_listener:
+    cmp dword ptr [esp + 4], 0
+    jne .Lsnd_reset_stock
+    mov byte ptr [GUEST_LISTENER + 0x38], 0
+.Lsnd_reset_stock:
+    mov ecx, dword ptr [esp + 4]
+    mov eax, ecx
+    jmp .Lorigin + (0x48f0f6 - PROBE_BASE)
+
 #if CAPTURE_SPLIT_FRAMES
     .org 0x1df0, 0xcc
     .float 128.0
 #endif
+
+    .org SCRPLACE_EPILOGUE_ENTRY, 0xcc
+.Lscrplace_universal_epilogue:
+    # Hooked at 0x583f62 (ScrPlace_SetupFloatViewport return): normalize ALL 2D viewports
+    # to exact 1:1 proportions and clean edge docking for every monitor aspect ratio.
+    fstp dword ptr [ebx + 0x68]
+    cmp dword ptr [SCRPLACE_SAVED_FLAG], 0
+    jne .Lscrplace_done
+    pushfd
+    pushad
+    push 0
+    push 0
+    push ebx
+    push 5                               # mode 5: applyUniversal2DViewport
+    mov eax, AUDIO_HUD_ADDRESS
+    call eax
+    add esp, 16
+    popad
+    popfd
+.Lscrplace_done:
+    pop ebx
+    ret
+
+    .org RENDER_ASPECT_ENTRY, 0xcc
+.Lrender_universal_aspect:
+    # Hooked at 0x67a0ae inside R_ConfigureRenderer: replace 3-way aspect snapping
+    # with exact display width/height ratio clamped to [0.75, 4.0] so ANY monitor aspect works!
+    fild dword ptr [esp + 0x10]
+    fidiv dword ptr [esp + 0x0c]
+    fld dword ptr [ASPECT_MIN_CONST]
+    fcomi st(0), st(1)
+    jb .Laspect_check_max
+    fstp st(1)
+    jmp .Laspect_store
+.Laspect_check_max:
+    fstp st(0)
+    fld dword ptr [ASPECT_MAX_CONST]
+    fcomi st(0), st(1)
+    ja .Laspect_pop_max
+    fstp st(1)
+    jmp .Laspect_store
+.Laspect_pop_max:
+    fstp st(0)
+.Laspect_store:
+    fstp dword ptr [esi + 0x14]
+    jmp .Lorigin + (0x67a0fa - PROBE_BASE)
+.Laspect_min_const:
+    .float 0.75
+.Laspect_max_const:
+    .float 4.0
+    .equ ASPECT_MIN_CONST, PROBE_BASE + .Laspect_min_const - .Lorigin
+    .equ ASPECT_MAX_CONST, PROBE_BASE + .Laspect_max_const - .Lorigin
+
+.Lsplit_setup_timing:
+    mov eax, dword ptr [0x176b540]       # com_maxfps
+    test eax, eax
+    jz .Lfps_ok
+    cmp dword ptr [SAVED_MAXFPS_VALID], 0
+    jne .Lzero_maxfps
+    mov ecx, dword ptr [eax + 0xc]
+    mov dword ptr [SAVED_MAXFPS], ecx
+    mov dword ptr [SAVED_MAXFPS_VALID], 1
+.Lzero_maxfps:
+    mov dword ptr [eax + 0xc], 0
+.Lfps_ok:
+    mov eax, dword ptr [0x1769f14]       # com_maxFrameTime
+    test eax, eax
+    jz .Lframetime_ok
+    cmp dword ptr [eax + 0xc], 125
+    jge .Lframetime_ok
+    mov dword ptr [eax + 0xc], 125
+.Lframetime_ok:
+    mov eax, dword ptr [0x12cfb70]       # g_singleplayerAntilag
+    test eax, eax
+    jz .Lantilag_ok
+    mov byte ptr [eax + 0xc], 0
+.Lantilag_ok:
+    ret
+
+.Loverlay_p2_aim:
+    cmp dword ptr [P2_CLIENT + 0x1070], 0
+    jbe .Loverlay_done
+    cmp dword ptr [0x1197d48 + 0x1d4], 0 # Do not override during scripted tagInfo link
+    jne .Loverlay_done
+    fld dword ptr [P2_CLIENT + 0x58]
+    fadd dword ptr [SERVER_STATE_P2 + 0x60]
+    fstp dword ptr [PREDICTED_STATE + 0x10c]
+    fld dword ptr [P2_CLIENT + 0x5c]
+    fadd dword ptr [SERVER_STATE_P2 + 0x64]
+    fstp dword ptr [PREDICTED_STATE + 0x110]
+.Loverlay_done:
+    ret
 #endif
 #endif

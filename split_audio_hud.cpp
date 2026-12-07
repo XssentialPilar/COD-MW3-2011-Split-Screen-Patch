@@ -15,7 +15,8 @@ struct SoundListener {
 };
 static_assert(sizeof(SoundListener) == 0x3C);
 
-// Matches IW5SP ScreenPlacement layout at 0xb4dc90 / 0xb4dd70 (0x70 = 112 bytes)
+// Exact IW5SP ScreenPlacement layout at 0xb4dc90 / 0xb4dd70 (0x6C = 108 bytes).
+// CRITICAL: 0xb4dcfc (+0x6c from 0xb4dc90) is dvar_t* safeArea_horizontal! Never write past +0x68!
 struct ScreenPlacement {
     float scaleVirtualToReal[2];   // +0x00
     float scaleVirtualToFull[2];   // +0x08
@@ -31,9 +32,8 @@ struct ScreenPlacement {
     float virtualTweakableMin[2];  // +0x58
     float virtualTweakableMax[2];  // +0x60
     float subScreenLeft;           // +0x68
-    float subScreenTop;            // +0x6c
 };
-static_assert(sizeof(ScreenPlacement) == 0x70);
+static_assert(sizeof(ScreenPlacement) == 0x6C);
 
 namespace {
 
@@ -48,6 +48,13 @@ float distSq3(const float a[3], const float b[3]) {
     const float dy = a[1] - b[1];
     const float dz = a[2] - b[2];
     return dx * dx + dy * dy + dz * dz;
+}
+
+float sqrtF32(float x) {
+    if (x <= 0.0f) return 0.0f;
+    float res;
+    __asm__("fsqrt" : "=t"(res) : "0"(x));
+    return res;
 }
 
 const SoundListener* chooseNearestListener(const float origin[3], const SoundListener* guest) {
@@ -105,47 +112,20 @@ void updateMiles3DPosition(U32 channelIdx, const float* soundOrigin, const Sound
     reinterpret_cast<Set3DPos>(STOCK_AIL_SET_3D_POS)(sample, -local[1], local[0], local[2]);
 }
 
-// Universal aspect-ratio 2D HUD adapter for 2:1 horizontal split-screen:
-// Guarantees exact 1:1 physical square aspect ratio across ANY monitor/window ratio
-// (4:3, 5:4, 16:10, 16:9, 21:9, 32:9, custom windows), anchors edge/corner HUD elements
-// cleanly to screen boundaries (zero floating widgets), and boosts readability scale by ~22%.
-void applyUniversalSplitHud(ScreenPlacement* sp) {
-    if (!sp) return;
-    const float realW = sp->realViewportSize[0];
-    const float realH = sp->realViewportSize[1];
-    if (realW < 64.0f || realH < 64.0f) return;
-
-    // Base vertical virtual-to-real scale for full render-target height H
-    const float baseSy = realH / 480.0f;
-    // Target crisp 1.22x readability boost (so split half isn't tiny 50% text),
-    // automatically clamped on narrow 4:3 / 5:4 / 1:1 screens so 640 virtual units never overflow width.
-    float boost = 1.22f;
-    const float maxBoostForWidth = (realW * 0.94f) / (320.0f * baseSy);
-    if (maxBoostForWidth < boost) boost = maxBoostForWidth;
-    if (boost < 0.50f) boost = 0.50f;
-
-    const float sy = baseSy * boost;
-    // Exact 1:1 physical squareness after 2:1 vertical squash: sx = 0.5 * sy
-    const float sx = 0.5f * sy;
-
+void setDockedPlacement(ScreenPlacement* sp, float realW, float realH,
+                        float sx, float sy, float marginFracX, float marginFracY) {
     sp->scaleVirtualToReal[0] = sx;
     sp->scaleVirtualToReal[1] = sy;
     sp->scaleRealToVirtual[0] = 1.0f / sx;
     sp->scaleRealToVirtual[1] = 1.0f / sy;
 
-    // Keep full-screen overlays (vignettes / blood flash) spanning the full render target
     sp->scaleVirtualToFull[0] = realW / 640.0f;
     sp->scaleVirtualToFull[1] = realH / 480.0f;
 
-    // Center the 640-wide virtual sub-screen cleanly on ANY aspect ratio
-    const float virtualW = 640.0f * sx;
-    sp->subScreenLeft = (realW - virtualW) * 0.5f;
-    sp->subScreenTop = 0.0f;
+    sp->subScreenLeft = (realW - 640.0f * sx) * 0.5f;
 
-    // Anchor viewable & tweakable safe areas tightly to real screen edges (2% margin)
-    // so minimap, ammo, money, wave indicator, and prompts dock cleanly on ANY aspect ratio!
-    const float marginX = realW * 0.018f;
-    const float marginY = realH * 0.025f;
+    const float marginX = realW * marginFracX;
+    const float marginY = realH * marginFracY;
     const float rMinX = marginX;
     const float rMinY = marginY;
     const float rMaxX = realW - marginX;
@@ -175,6 +155,42 @@ void applyUniversalSplitHud(ScreenPlacement* sp) {
     sp->virtualTweakableMax[1] = vMaxY;
 }
 
+// Universal 2D aspect-ratio viewport for ALL menus, Solo, Campaign, and non-split overlays.
+// Guarantees 1:1 square UI/HUD proportions across 4:3, 5:4, 16:10, 16:9, 21:9, 32:9, and ANY ratio.
+void applyUniversal2DViewport(ScreenPlacement* sp) {
+    if (!sp) return;
+    const float realW = sp->realViewportSize[0];
+    const float realH = sp->realViewportSize[1];
+    if (realW < 64.0f || realH < 64.0f) return;
+
+    const float sX = realW / 640.0f;
+    const float sY = realH / 480.0f;
+    const float s = (sX < sY) ? sX : sY;
+    setDockedPlacement(sp, realW, realH, s, s, 0.015f, 0.015f);
+}
+
+// Universal aspect-ratio 2D HUD adapter for 2:1 horizontal split-screen:
+// Guarantees exact 1:1 physical square aspect ratio across ANY monitor/window ratio,
+// anchors edge/corner HUD elements cleanly to half-screen boundaries (zero floating widgets),
+// and boosts HUD readability cleanly without clipping vertical elements.
+void applyUniversalSplitHud(ScreenPlacement* sp, bool isFullPlacement) {
+    if (!sp) return;
+    const float realW = sp->realViewportSize[0];
+    const float realH = sp->realViewportSize[1];
+    if (realW < 64.0f || realH < 64.0f) return;
+
+    const float baseSy = realH / 480.0f;
+    float boost = isFullPlacement ? 1.0f : 1.14f;
+    const float maxBoostForWidth = (realW * 0.96f) / (320.0f * baseSy);
+    if (maxBoostForWidth < boost) boost = maxBoostForWidth;
+    if (boost < 0.60f) boost = 0.60f;
+
+    const float sy = baseSy * boost;
+    // Exact 1:1 physical squareness after 2:1 vertical squash onto top/bottom split half: sx = 0.5 * sy
+    const float sx = 0.5f * sy;
+    setDockedPlacement(sp, realW, realH, sx, sy, 0.015f, 0.018f);
+}
+
 } // namespace
 
 // Mode dispatcher:
@@ -182,7 +198,9 @@ void applyUniversalSplitHud(ScreenPlacement* sp) {
 //   mode 1: nearestListenerDistSq(origin=arg0, guest=arg1) -> writes float to *reinterpret_cast<float*>(arg2)
 //   mode 2: updateMiles3DPosition(channelIdx=arg0, soundOrigin=arg1, guest=arg2, viaHandle=false)  [0x4c72f0]
 //   mode 3: updateMiles3DPosition(channelIdx=arg0, soundOrigin=arg1, guest=arg2, viaHandle=true)   [0x47fd40]
-//   mode 4: applyUniversalSplitHud(sp=arg0)
+//   mode 4: applyUniversalSplitHud(sp=arg0, isFullPlacement=(arg1 != 0))
+//   mode 5: applyUniversal2DViewport(sp=arg0)
+//   mode 6: nearestListenerDist(origin=arg0, guest=arg1) -> writes float to *reinterpret_cast<float*>(arg2)
 extern "C" __attribute__((section(".entry")))
 void handle_audio_hud(U32 mode, U32 arg0, U32 arg1, U32 arg2) {
     if (mode == 0u) {
@@ -190,9 +208,9 @@ void handle_audio_hud(U32 mode, U32 arg0, U32 arg1, U32 arg2) {
                             reinterpret_cast<const float*>(arg1),
                             reinterpret_cast<const float*>(arg2));
     } else if (mode == 1u) {
-        const float d = nearestListenerDistSq(reinterpret_cast<const float*>(arg0),
-                                              reinterpret_cast<const SoundListener*>(arg1));
-        *reinterpret_cast<float*>(arg2) = d;
+        const float dSq = nearestListenerDistSq(reinterpret_cast<const float*>(arg0),
+                                                 reinterpret_cast<const SoundListener*>(arg1));
+        *reinterpret_cast<float*>(arg2) = dSq;
     } else if (mode == 2u) {
         updateMiles3DPosition(arg0, reinterpret_cast<const float*>(arg1),
                               reinterpret_cast<const SoundListener*>(arg2), false);
@@ -200,6 +218,12 @@ void handle_audio_hud(U32 mode, U32 arg0, U32 arg1, U32 arg2) {
         updateMiles3DPosition(arg0, reinterpret_cast<const float*>(arg1),
                               reinterpret_cast<const SoundListener*>(arg2), true);
     } else if (mode == 4u) {
-        applyUniversalSplitHud(reinterpret_cast<ScreenPlacement*>(arg0));
+        applyUniversalSplitHud(reinterpret_cast<ScreenPlacement*>(arg0), arg1 != 0u);
+    } else if (mode == 5u) {
+        applyUniversal2DViewport(reinterpret_cast<ScreenPlacement*>(arg0));
+    } else if (mode == 6u) {
+        const float dSq = nearestListenerDistSq(reinterpret_cast<const float*>(arg0),
+                                                 reinterpret_cast<const SoundListener*>(arg1));
+        *reinterpret_cast<float*>(arg2) = sqrtF32(dSq);
     }
 }

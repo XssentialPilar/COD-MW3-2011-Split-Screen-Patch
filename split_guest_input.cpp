@@ -1,8 +1,8 @@
 // Unified native input engine for MW3 Native Split Screen:
 // - Full Xbox (XInput: 360 / One / Series X|S) + PlayStation (HID/winmm: DS3 / DS4 / DualSense PS5) + DirectInput support
-// - Native Player 1 controller support (Menus, Solo, Campaign, Split Screen)
-// - Completely decoupled Player 2 input (Gamepad or Keyboard without bleeding into P1)
-// - Dedicated P2 keyboard filter for MainWndProc so arrows/numpad never move P1
+// - Hardware-accurate RawInput VID/PID + "IG_" XInput deduplication (zero double-polling / zero P1<->P2 cross-talk)
+// - Native Player 1 controller support across ALL Menus, Solo, Campaign & Split Screen
+// - Completely decoupled Player 2 input (Gamepad or NumLock-immune Keyboard without ever bleeding into P1)
 
 using U32 = unsigned int;
 using U16 = unsigned short;
@@ -31,27 +31,14 @@ struct PadState {
 };
 static_assert(sizeof(PadState) == 16);
 
-// winmm.dll JOYINFOEX / JOYCAPSA structs (Windows XP -> Windows 11)
 struct JoyInfoEx {
-    U32 dwSize;
-    U32 dwFlags;
-    U32 dwXpos;
-    U32 dwYpos;
-    U32 dwZpos;
-    U32 dwRpos;
-    U32 dwUpos;
-    U32 dwVpos;
-    U32 dwButtons;
-    U32 dwButtonNumber;
-    U32 dwPOV;
-    U32 dwReserved1;
-    U32 dwReserved2;
+    U32 dwSize, dwFlags, dwXpos, dwYpos, dwZpos, dwRpos, dwUpos, dwVpos;
+    U32 dwButtons, dwButtonNumber, dwPOV, dwReserved1, dwReserved2;
 };
 static_assert(sizeof(JoyInfoEx) == 52);
 
 struct JoyCapsA {
-    U16 wMid;
-    U16 wPid;
+    U16 wMid, wPid;
     char szPname[32];
     U32 wXmin, wXmax, wYmin, wYmax, wZmin, wZmax;
     U32 wNumButtons, wPeriodMin, wPeriodMax;
@@ -62,44 +49,84 @@ struct JoyCapsA {
 };
 static_assert(sizeof(JoyCapsA) == 404);
 
+struct RawInputDevListItem {
+    void* hDevice;
+    U32 dwType;
+};
+static_assert(sizeof(RawInputDevListItem) == 8);
+
+struct RidDeviceInfo {
+    U32 cbSize;
+    U32 dwType;
+    union {
+        struct {
+            U32 dwVendorId;
+            U32 dwProductId;
+            U32 dwVersionNumber;
+            U16 usUsagePage;
+            U16 usUsage;
+        } hid;
+        U32 raw[6];
+    };
+};
+static_assert(sizeof(RidDeviceInfo) == 32);
+
 using GetPadState = U32 (__attribute__((stdcall)) *)(U32, PadState*);
-using GetKeyState = short (__attribute__((stdcall)) *)(int);
+using GetKeyStateFn = short (__attribute__((stdcall)) *)(int);
 using GetWindowProcess = U32 (__attribute__((stdcall)) *)(void*, U32*);
 using JoyGetPosExFn = U32 (__attribute__((stdcall)) *)(U32, JoyInfoEx*);
 using JoyGetDevCapsAFn = U32 (__attribute__((stdcall)) *)(U32, JoyCapsA*, U32);
+using GetRawDevListFn = U32 (__attribute__((stdcall)) *)(RawInputDevListItem*, U32*, U32);
+using GetRawDevInfoAFn = U32 (__attribute__((stdcall)) *)(void*, U32, void*, U32*);
+using GetTickCountFn = U32 (__attribute__((stdcall)) *)();
 using SysQueEventFn = void (__cdecl *)(U32, U32, U32, U32, U32, void*);
 
-// Shared persistent state stored at GUEST_INPUT_STATE (128 bytes reserved in .iw5in)
+// Persistent state stored at GUEST_INPUT_STATE (240 bytes reserved in .iw5in)
 struct GuestInput {
-    GetPadState getPadState;
-    GetKeyState getKeyState;
-    GetWindowProcess getWindowProcess;
-    U32 initialized;
-    U32 padSlot;        // 1..4 = XInput 0..3, 6..9 = DirectInput/PlayStation joy 0..3, 0 = none
-    U32 source;         // 0=none, 1=gamepad, 2=keyboard, 3=synthetic
-    U32 prevButtons;
-    U32 stance;
-    U32 stanceHoldMs;
-    U32 targetWeapon;
-    U32 switchHoldMs;
-    U32 fromMenu;
-    // Extended fields for PlayStation/winmm + P1 native controller support
-    JoyGetPosExFn joyGetPosEx;
-    JoyGetDevCapsAFn joyGetDevCapsA;
-    U32 p1PadSlot;      // 1..4 = XInput 0..3, 6..9 = PlayStation/DInput joy 0..3, 0 = auto
-    U32 p1PrevButtons;
-    U32 p1Stance;
-    U32 p1StanceHoldMs;
-    U32 p1TargetWeapon;
-    U32 p1SwitchHoldMs;
-    U32 p1MenuPrevNav;
-    U32 p1MenuRepeatMs;
-    U32 joyIsSonyMask;  // bitmask of winmm joy 0..7 that are Sony PlayStation (VID 0x054C)
-    U32 joyIsXInputMask;// bitmask of winmm joy 0..7 that are Microsoft XInput (deduped)
-    U32 joyCapsScanned;
-    U32 reserved[7];
+    GetPadState getPadState;              // +0
+    GetKeyStateFn getKeyState;            // +4
+    GetWindowProcess getWindowProcess;    // +8
+    U32 initialized;                      // +12
+    U32 padSlot;                          // +16 (1..4 = XInput 0..3, 6..9 = PlayStation/DInput 0..3)
+    U32 source;                           // +20 (0=none, 1=gamepad, 2=keyboard, 3=synthetic)
+    U32 prevButtons;                      // +24
+    U32 stance;                           // +28
+    U32 stanceHoldMs;                     // +32
+    U32 targetWeapon;                     // +36
+    U32 switchHoldMs;                     // +40
+    U32 fromMenu;                         // +44
+    JoyGetPosExFn joyGetPosEx;            // +48
+    JoyGetDevCapsAFn joyGetDevCapsA;      // +52
+    U32 p1PadSlot;                        // +56
+    U32 p1PrevButtons;                    // +60
+    U32 p1Stance;                         // +64
+    U32 p1StanceHoldMs;                   // +68
+    U32 p1TargetWeapon;                   // +72
+    U32 p1SwitchHoldMs;                   // +76
+    U32 p1MenuPrevNav;                    // +80
+    U32 p1MenuRepeatMs;                   // +84
+    U32 joyIsSonyMask;                    // +88  (bits 0..7 for joy 0..7)
+    U32 joyIsXInputMask;                  // +92  (bits 0..7 for joy 0..7)
+    U32 joyCapsScanned;                   // +96
+    // Extended driver state (offset +100..+239)
+    GetRawDevListFn getRawDevList;        // +100
+    GetRawDevInfoAFn getRawDevInfo;       // +104
+    GetTickCountFn getTickCount;          // +108
+    U32 lastScanTick;                     // +112
+    U32 connectedMask;                    // +116 (bits 0..3 = XInput 0..3, bits 4..7 = joy 0..3)
+    U32 rawXInputCount;                   // +120
+    U32 rawSonyCount;                     // +124
+    U32 joySonyPid[4];                    // +128..+143
+    U32 joyTriggerCalMask;                // +144 (bits 0..3 calibrated rest triggers)
+    U16 joyL2Idle[4];                     // +148..+155
+    U16 joyR2Idle[4];                     // +156..+163
+    U32 menuLastPollTick;                 // +164
+    U32 menuPrevButtons;                  // +168
+    U32 p2NumScanMask;                    // +172 (scancode bits 0x47..0x53 + 0x37 for NumLock-immune keys)
+    U32 menuLastResult;                   // +176 (cached packed connected/confirm/back mask)
+    U32 reserved[14];                     // +180..+235
 };
-static_assert(sizeof(GuestInput) <= 128);
+static_assert(sizeof(GuestInput) <= 240);
 
 struct Command {
     U32 time;
@@ -133,6 +160,10 @@ bool containsIgnoreCase(const char* hay, const char* needle) {
     return false;
 }
 
+U32 nowTicks(const GuestInput& input) {
+    return input.getTickCount ? input.getTickCount() : *reinterpret_cast<const U32*>(0x1CE2308u);
+}
+
 void initialize(GuestInput& input) {
     using GetModule = Module (__attribute__((stdcall)) *)(const wchar_t*);
     using GetAddress = void* (__attribute__((stdcall)) *)(Module, const char*);
@@ -143,11 +174,14 @@ void initialize(GuestInput& input) {
     const auto loadA = importFn<LoadLibraryA>(0x7e2184);
 
     if (const auto user = getModule(L"user32.dll")) {
-        input.getKeyState = reinterpret_cast<GetKeyState>(getAddress(user, "GetAsyncKeyState"));
+        input.getKeyState = reinterpret_cast<GetKeyStateFn>(getAddress(user, "GetAsyncKeyState"));
         input.getWindowProcess = reinterpret_cast<GetWindowProcess>(
             getAddress(user, "GetWindowThreadProcessId"));
+        input.getRawDevList = reinterpret_cast<GetRawDevListFn>(getAddress(user, "GetRawInputDeviceList"));
+        input.getRawDevInfo = reinterpret_cast<GetRawDevInfoAFn>(getAddress(user, "GetRawInputDeviceInfoA"));
     }
     if (const auto kernel = getModule(L"kernel32.dll")) {
+        input.getTickCount = reinterpret_cast<GetTickCountFn>(getAddress(kernel, "GetTickCount"));
         const auto loadEx = reinterpret_cast<LoadLibraryExW>(getAddress(kernel, "LoadLibraryExW"));
         const wchar_t* libraries[] = {L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll"};
         for (const auto* name : libraries) {
@@ -167,30 +201,119 @@ void initialize(GuestInput& input) {
     input.initialized = 1;
 }
 
-void scanJoyCaps(GuestInput& input) {
-    if (!input.joyGetDevCapsA) return;
+// Inspect RawInput HID descriptors + XInput + winmm at most once per 1000ms.
+// Zero per-frame stalls on disconnected USB slots and exact XInput<->winmm deduplication.
+void scanDevices(GuestInput& input, U32 now) {
+    U32 rawGamepads = 0, rawXInput = 0, rawSony = 0;
+    U32 xVidPid[8] = {};
+    U32 xVidPidCount = 0;
+    U32 sonyPids[4] = {};
+    U32 sonyPidCount = 0;
+
+    if (input.getRawDevList && input.getRawDevInfo) {
+        RawInputDevListItem devs[32]{};
+        U32 num = 32u;
+        const U32 res = input.getRawDevList(devs, &num, sizeof(RawInputDevListItem));
+        if (res != 0xFFFFFFFFu) {
+            if (num > 32u) num = 32u;
+            for (U32 i = 0; i < num; ++i) {
+                if (devs[i].dwType != 2u || !devs[i].hDevice) continue; // RIM_TYPEHID == 2
+                RidDeviceInfo info{};
+                info.cbSize = sizeof(RidDeviceInfo);
+                U32 sz = sizeof(RidDeviceInfo);
+                if (input.getRawDevInfo(devs[i].hDevice, 0x2000000Bu, &info, &sz) == 0xFFFFFFFFu) continue;
+                if (info.hid.usUsagePage != 1u || (info.hid.usUsage != 4u && info.hid.usUsage != 5u)) continue;
+
+                ++rawGamepads;
+                char devName[256]{};
+                U32 nameLen = sizeof(devName) - 1u;
+                bool isIG = false;
+                if (input.getRawDevInfo(devs[i].hDevice, 0x20000007u, devName, &nameLen) != 0xFFFFFFFFu) {
+                    isIG = containsIgnoreCase(devName, "ig_");
+                }
+                if (isIG) {
+                    ++rawXInput;
+                    if (xVidPidCount < 8u) {
+                        xVidPid[xVidPidCount++] = (info.hid.dwVendorId << 16) | (info.hid.dwProductId & 0xFFFFu);
+                    }
+                } else if (info.hid.dwVendorId == 0x054Cu) {
+                    ++rawSony;
+                    if (sonyPidCount < 4u) sonyPids[sonyPidCount++] = info.hid.dwProductId;
+                }
+            }
+        }
+    }
+
+    input.rawXInputCount = rawXInput;
+    input.rawSonyCount = rawSony;
+
+    // Probe active XInput slots 0..3 -> bits 0..3 of connectedMask
+    U32 mask = 0;
+    U32 xinputCount = 0;
+    for (U32 i = 0; input.getPadState && i < 4u; ++i) {
+        PadState tmp{};
+        if (input.getPadState(i, &tmp) == 0) {
+            mask |= (1u << i);
+            ++xinputCount;
+        }
+    }
+
+    // Probe winmm slots 0..3 -> bits 4..7 of connectedMask (non-XInput only!)
     input.joyIsSonyMask = 0;
     input.joyIsXInputMask = 0;
-    for (U32 j = 0; j < 8u; ++j) {
+    for (U32 j = 0; input.joyGetDevCapsA && input.joyGetPosEx && j < 4u; ++j) {
         JoyCapsA caps{};
-        if (input.joyGetDevCapsA(j, &caps, sizeof(caps)) != 0) continue;
-        // Sony Interactive Entertainment VID = 0x054C (DS3 / DS4 / DualSense PS5 / DualSense Edge)
-        if (caps.wMid == 0x054Cu ||
+        if (input.joyGetDevCapsA(j, &caps, sizeof(caps)) != 0) {
+            input.joyTriggerCalMask &= ~(1u << j);
+            continue;
+        }
+        const U32 vp = (static_cast<U32>(caps.wMid) << 16) | static_cast<U32>(caps.wPid);
+        bool matchesRawIG = false;
+        for (U32 k = 0; k < xVidPidCount; ++k) {
+            if (xVidPid[k] == vp) { matchesRawIG = true; break; }
+        }
+        const bool isExplicitSony = (caps.wMid == 0x054Cu) ||
             containsIgnoreCase(caps.szPname, "wireless controller") ||
             containsIgnoreCase(caps.szPname, "dualsense") ||
             containsIgnoreCase(caps.szPname, "dualshock") ||
-            containsIgnoreCase(caps.szPname, "playstation")) {
-            input.joyIsSonyMask |= (1u << j);
-        }
-        // Microsoft XInput controllers (VID 0x045E or "Xbox" / "XINPUT") are polled via XInput directly
-        if (caps.wMid == 0x045Eu ||
+            containsIgnoreCase(caps.szPname, "playstation");
+        const bool isExplicitXInput = (caps.wMid == 0x045Eu) || matchesRawIG ||
             containsIgnoreCase(caps.szPname, "xbox") ||
             containsIgnoreCase(caps.szPname, "xinput") ||
-            containsIgnoreCase(caps.szPname, "x360")) {
+            containsIgnoreCase(caps.szPname, "x360") ||
+            (!isExplicitSony && xinputCount > 0u && rawGamepads > 0u && rawGamepads <= rawXInput && rawSony == 0u);
+
+        if (isExplicitXInput) {
             input.joyIsXInputMask |= (1u << j);
+            continue;
+        }
+
+        // Verify the controller actually reports live position before marking connected
+        JoyInfoEx ji{};
+        ji.dwSize = sizeof(ji);
+        ji.dwFlags = 0x000000FFu;
+        if (input.joyGetPosEx(j, &ji) != 0) {
+            input.joyTriggerCalMask &= ~(1u << j);
+            continue;
+        }
+        mask |= (1u << (4u + j));
+        if (isExplicitSony || (rawSony > 0u && caps.wNumButtons >= 10u && caps.wNumAxes >= 4u)) {
+            input.joyIsSonyMask |= (1u << j);
+            input.joySonyPid[j] = (caps.wMid == 0x054Cu) ? caps.wPid : (sonyPidCount ? sonyPids[0] : 0u);
+        } else {
+            input.joySonyPid[j] = 0u;
         }
     }
+    input.connectedMask = mask;
     input.joyCapsScanned = 1;
+    input.lastScanTick = now;
+}
+
+void ensureFreshDevices(GuestInput& input) {
+    const U32 now = nowTicks(input);
+    if (!input.joyCapsScanned || (now - input.lastScanTick >= 1000u)) {
+        scanDevices(input, now);
+    }
 }
 
 bool gameHasFocus(const GuestInput& input) {
@@ -210,80 +333,122 @@ short normJoyAxis(U32 v, bool invert) {
     return static_cast<short>(centered);
 }
 
-// Poll a PlayStation (DS3/DS4/DualSense) or DirectInput controller via winmm joyGetPosEx
+U8 evalCalibratedTrigger(U32 rawPos, U16 idleBase, bool digitalPressed) {
+    if (digitalPressed) return 255u;
+    const I32 diff = static_cast<I32>(rawPos & 0xFFFFu) - static_cast<I32>(idleBase);
+    const I32 adiff = diff < 0 ? -diff : diff;
+    if (adiff < 6000) return 0u;
+    // Triggers on USB/BT Sony & DirectInput controllers count upward from rest toward 65535
+    if (diff > 0) {
+        const I32 span = 65535 - static_cast<I32>(idleBase);
+        if (span > 4096) {
+            const I32 scaled = (diff * 255) / span;
+            return static_cast<U8>(scaled > 255 ? 255 : scaled);
+        }
+    }
+    return static_cast<U8>(adiff > 65535 ? 255 : (adiff >> 8));
+}
+
 bool pollDirectInputPad(GuestInput& input, U32 joyIdx, PadState& out) {
-    if (!input.joyGetPosEx || joyIdx >= 8u) return false;
-    if (!input.joyCapsScanned) scanJoyCaps(input);
-    // Avoid double-polling Xbox controllers that XInput already handles cleanly
-    if (input.getPadState && (input.joyIsXInputMask & (1u << joyIdx))) return false;
+    if (!input.joyGetPosEx || joyIdx >= 4u) return false;
+    if (!(input.connectedMask & (1u << (4u + joyIdx)))) return false;
 
     JoyInfoEx ji{};
     ji.dwSize = sizeof(ji);
     ji.dwFlags = 0x000000FFu; // JOY_RETURNALL
-    if (input.joyGetPosEx(joyIdx, &ji) != 0) return false;
+    if (input.joyGetPosEx(joyIdx, &ji) != 0) {
+        input.connectedMask &= ~(1u << (4u + joyIdx));
+        input.joyTriggerCalMask &= ~(1u << joyIdx);
+        return false;
+    }
+
+    // Calibrate rest trigger baseline on first idle sample (handles USB & Bluetooth DS4/DualSense)
+    if (!(input.joyTriggerCalMask & (1u << joyIdx))) {
+        if ((ji.dwButtons & ((1u << 6) | (1u << 7))) == 0u) {
+            input.joyL2Idle[joyIdx] = static_cast<U16>(ji.dwUpos & 0xFFFFu);
+            input.joyR2Idle[joyIdx] = static_cast<U16>(ji.dwVpos & 0xFFFFu);
+            input.joyTriggerCalMask |= (1u << joyIdx);
+        }
+    }
 
     out = {};
     const bool isSony = (input.joyIsSonyMask & (1u << joyIdx)) != 0;
-    // Left stick: X = left/right, Y = up(0)/down(65535) -> invert Y to match XInput (+up)
+    const bool isDS3 = (input.joySonyPid[joyIdx] == 0x0268u);
+
     out.leftX = normJoyAxis(ji.dwXpos, false);
     out.leftY = normJoyAxis(ji.dwYpos, true);
+    out.rightX = normJoyAxis(ji.dwZpos, false);
+    out.rightY = normJoyAxis(ji.dwRpos, true);
 
-    if (isSony) {
-        // DualShock 4 & DualSense PS5 USB/Bluetooth HID layout on Windows:
-        // Z = Right Stick X, R = Right Stick Y (inverted), U = L2 (0..65535), V = R2 (0..65535)
-        out.rightX = normJoyAxis(ji.dwZpos, false);
-        out.rightY = normJoyAxis(ji.dwRpos, true);
-        U32 l2 = ji.dwUpos >> 8;
-        U32 r2 = ji.dwVpos >> 8;
-        if (ji.dwButtons & (1u << 6)) l2 = 255u; // Digital L2 fallback
-        if (ji.dwButtons & (1u << 7)) r2 = 255u; // Digital R2 fallback
-        out.leftTrigger = static_cast<U8>(l2 > 255u ? 255u : l2);
-        out.rightTrigger = static_cast<U8>(r2 > 255u ? 255u : r2);
+    if (isSony && !isDS3) {
+        // DualShock 4 (0x05C4/0x09CC/0x0BA0) & DualSense PS5 (0x0CE6/0x0DF2) USB & Bluetooth HID layout
+        const U16 idleL = (input.joyTriggerCalMask & (1u << joyIdx)) ? input.joyL2Idle[joyIdx] : 0u;
+        const U16 idleR = (input.joyTriggerCalMask & (1u << joyIdx)) ? input.joyR2Idle[joyIdx] : 0u;
+        out.leftTrigger = evalCalibratedTrigger(ji.dwUpos, idleL, (ji.dwButtons & (1u << 6)) != 0);
+        out.rightTrigger = evalCalibratedTrigger(ji.dwVpos, idleR, (ji.dwButtons & (1u << 7)) != 0);
 
-        // Sony HID buttons: 0=Square(X), 1=Cross(A), 2=Circle(B), 3=Triangle(Y),
-        // 4=L1(LB), 5=R1(RB), 8=Share(Back), 9=Options(Start), 10=L3(LS), 11=R3(RS)
-        if (ji.dwButtons & (1u << 1)) out.buttons |= 0x1000u; // Cross -> A (Jump)
-        if (ji.dwButtons & (1u << 2)) out.buttons |= 0x2000u; // Circle -> B (Crouch/Prone)
-        if (ji.dwButtons & (1u << 0)) out.buttons |= 0x4000u; // Square -> X (Reload/Use)
-        if (ji.dwButtons & (1u << 3)) out.buttons |= 0x8000u; // Triangle -> Y (Switch Weapon)
-        if (ji.dwButtons & (1u << 4)) out.buttons |= 0x0100u; // L1 -> LB (Tactical)
-        if (ji.dwButtons & (1u << 5)) out.buttons |= 0x0200u; // R1 -> RB (Frag)
+        if (ji.dwButtons & (1u << 1)) out.buttons |= 0x1000u; // Cross -> A
+        if (ji.dwButtons & (1u << 2)) out.buttons |= 0x2000u; // Circle -> B
+        if (ji.dwButtons & (1u << 0)) out.buttons |= 0x4000u; // Square -> X
+        if (ji.dwButtons & (1u << 3)) out.buttons |= 0x8000u; // Triangle -> Y
+        if (ji.dwButtons & (1u << 4)) out.buttons |= 0x0100u; // L1 -> LB
+        if (ji.dwButtons & (1u << 5)) out.buttons |= 0x0200u; // R1 -> RB
         if (ji.dwButtons & (1u << 8)) out.buttons |= 0x0020u; // Share -> Back
         if (ji.dwButtons & (1u << 9)) out.buttons |= 0x0010u; // Options -> Start
-        if (ji.dwButtons & (1u << 10)) out.buttons |= 0x0040u; // L3 -> LS (Sprint)
-        if (ji.dwButtons & (1u << 11)) out.buttons |= 0x0080u; // R3 -> RS (Melee)
+        if (ji.dwButtons & (1u << 10)) out.buttons |= 0x0040u; // L3 -> LS
+        if (ji.dwButtons & (1u << 11)) out.buttons |= 0x0080u; // R3 -> RS
+    } else if (isDS3) {
+        // DualShock 3 (PID 0x0268) button bit mapping
+        if (ji.dwButtons & (1u << 8)) out.leftTrigger = 255u;  // L2
+        if (ji.dwButtons & (1u << 9)) out.rightTrigger = 255u; // R2
+        if (ji.dwButtons & (1u << 14)) out.buttons |= 0x1000u; // Cross -> A
+        if (ji.dwButtons & (1u << 13)) out.buttons |= 0x2000u; // Circle -> B
+        if (ji.dwButtons & (1u << 15)) out.buttons |= 0x4000u; // Square -> X
+        if (ji.dwButtons & (1u << 12)) out.buttons |= 0x8000u; // Triangle -> Y
+        if (ji.dwButtons & (1u << 10)) out.buttons |= 0x0100u; // L1 -> LB
+        if (ji.dwButtons & (1u << 11)) out.buttons |= 0x0200u; // R1 -> RB
+        if (ji.dwButtons & (1u << 0)) out.buttons |= 0x0020u;  // Select -> Back
+        if (ji.dwButtons & (1u << 3)) out.buttons |= 0x0010u;  // Start -> Start
+        if (ji.dwButtons & (1u << 1)) out.buttons |= 0x0040u;  // L3 -> LS
+        if (ji.dwButtons & (1u << 2)) out.buttons |= 0x0080u;  // R3 -> RS
+        if (ji.dwButtons & (1u << 4)) out.buttons |= 0x0001u;  // D-Pad Up
+        if (ji.dwButtons & (1u << 5)) out.buttons |= 0x0008u;  // D-Pad Right
+        if (ji.dwButtons & (1u << 6)) out.buttons |= 0x0002u;  // D-Pad Down
+        if (ji.dwButtons & (1u << 7)) out.buttons |= 0x0004u;  // D-Pad Left
     } else {
         // Generic DirectInput gamepad layout
-        out.rightX = normJoyAxis(ji.dwZpos, false);
-        out.rightY = normJoyAxis(ji.dwRpos, true);
         if (ji.dwButtons & (1u << 6)) out.leftTrigger = 255u;
         if (ji.dwButtons & (1u << 7)) out.rightTrigger = 255u;
-        if (ji.dwButtons & (1u << 0)) out.buttons |= 0x1000u; // Btn 1 -> A
-        if (ji.dwButtons & (1u << 1)) out.buttons |= 0x2000u; // Btn 2 -> B
-        if (ji.dwButtons & (1u << 2)) out.buttons |= 0x4000u; // Btn 3 -> X
-        if (ji.dwButtons & (1u << 3)) out.buttons |= 0x8000u; // Btn 4 -> Y
-        if (ji.dwButtons & (1u << 4)) out.buttons |= 0x0100u; // LB
-        if (ji.dwButtons & (1u << 5)) out.buttons |= 0x0200u; // RB
-        if (ji.dwButtons & (1u << 8)) out.buttons |= 0x0020u; // Back
-        if (ji.dwButtons & (1u << 9)) out.buttons |= 0x0010u; // Start
-        if (ji.dwButtons & (1u << 10)) out.buttons |= 0x0040u; // LS
-        if (ji.dwButtons & (1u << 11)) out.buttons |= 0x0080u; // RS
+        if (ji.dwButtons & (1u << 0)) out.buttons |= 0x1000u;
+        if (ji.dwButtons & (1u << 1)) out.buttons |= 0x2000u;
+        if (ji.dwButtons & (1u << 2)) out.buttons |= 0x4000u;
+        if (ji.dwButtons & (1u << 3)) out.buttons |= 0x8000u;
+        if (ji.dwButtons & (1u << 4)) out.buttons |= 0x0100u;
+        if (ji.dwButtons & (1u << 5)) out.buttons |= 0x0200u;
+        if (ji.dwButtons & (1u << 8)) out.buttons |= 0x0020u;
+        if (ji.dwButtons & (1u << 9)) out.buttons |= 0x0010u;
+        if (ji.dwButtons & (1u << 10)) out.buttons |= 0x0040u;
+        if (ji.dwButtons & (1u << 11)) out.buttons |= 0x0080u;
     }
 
-    // POV hat (hundredths of a degree: 0=Up, 9000=Right, 18000=Down, 27000=Left, 65535=Centered)
     if (ji.dwPOV < 36000u) {
-        if (ji.dwPOV <= 4500u || ji.dwPOV >= 31500u) out.buttons |= 0x0001u; // D-Pad Up
-        if (ji.dwPOV >= 4500u && ji.dwPOV <= 13500u) out.buttons |= 0x0008u; // D-Pad Right
-        if (ji.dwPOV >= 13500u && ji.dwPOV <= 22500u) out.buttons |= 0x0002u; // D-Pad Down
-        if (ji.dwPOV >= 22500u && ji.dwPOV <= 31500u) out.buttons |= 0x0004u; // D-Pad Left
+        if (ji.dwPOV <= 4500u || ji.dwPOV >= 31500u) out.buttons |= 0x0001u;
+        if (ji.dwPOV >= 4500u && ji.dwPOV <= 13500u) out.buttons |= 0x0008u;
+        if (ji.dwPOV >= 13500u && ji.dwPOV <= 22500u) out.buttons |= 0x0002u;
+        if (ji.dwPOV >= 22500u && ji.dwPOV <= 31500u) out.buttons |= 0x0004u;
     }
     return true;
 }
 
-// Unified slot polling: 1..4 = XInput 0..3, 6..9 = PlayStation/DirectInput joy 0..3
+// Unified slot polling: 1..4 = XInput 0..3, 6..9 = PlayStation/DirectInput 0..3.
+// NEVER stalls on disconnected slots because connectedMask is refreshed only once/sec.
 bool pollUnifiedSlot(GuestInput& input, U32 slot, PadState& out) {
     if (slot >= 1u && slot <= 4u) {
-        return input.getPadState && input.getPadState(slot - 1u, &out) == 0;
+        const U32 xi = slot - 1u;
+        if (!(input.connectedMask & (1u << xi))) return false;
+        if (input.getPadState && input.getPadState(xi, &out) == 0) return true;
+        input.connectedMask &= ~(1u << xi);
+        return false;
     }
     if (slot >= 6u && slot <= 9u) {
         return pollDirectInputPad(input, slot - 6u, out);
@@ -304,7 +469,6 @@ int axisLinear(int value, int deadZone) {
     return 0;
 }
 
-// Non-linear smooth look curve (linear + cubic blend) like console CoD
 float lookCurve(int raw, int deadZone) {
     float n = static_cast<float>(axisLinear(raw, deadZone)) / 127.0f;
     float absN = n < 0.0f ? -n : n;
@@ -315,6 +479,10 @@ int down(const GuestInput& input, int key) {
     return input.getKeyState && (input.getKeyState(key) < 0);
 }
 
+int numScanDown(const GuestInput& input, U32 scanBit) {
+    return (input.p2NumScanMask & (1u << scanBit)) != 0 ? 1 : 0;
+}
+
 U32 angleToShort(float degrees) {
     const float scaled = degrees * (65536.0f / 360.0f);
     const int rounded = static_cast<int>(scaled >= 0.0f ? scaled + 0.5f : scaled - 0.5f);
@@ -322,27 +490,38 @@ U32 angleToShort(float degrees) {
 }
 
 void keyboardP2(const GuestInput& input, PadState& pad) {
-    // Dedicated P2 keys (swallowed from P1 by MainWndProc hook so zero cross-talk!)
-    pad.leftX = static_cast<short>((down(input, 0x66) - down(input, 0x64)) * 32767);
-    pad.leftY = static_cast<short>((down(input, 0x68) - down(input, 0x62)) * 32767);
-    pad.rightX = static_cast<short>((down(input, 0x27) - down(input, 0x25)) * 32767);
-    pad.rightY = static_cast<short>((down(input, 0x26) - down(input, 0x28)) * 32767);
-    if (down(input, 0x60)) pad.buttons |= 0x1000u; // Numpad 0 -> A (Jump)
-    if (down(input, 0x61)) pad.buttons |= 0x2000u; // Numpad 1 -> B (Crouch/Prone)
-    if (down(input, 0x65)) pad.buttons |= 0x4000u; // Numpad 5 -> X (Reload/Use)
-    if (down(input, 0x6d)) pad.buttons |= 0x8000u; // Numpad - -> Y (Switch weapon)
-    if (down(input, 0x69)) pad.buttons |= 0x0080u; // Numpad 9 -> RS (Melee)
-    if (down(input, 0x67)) pad.buttons |= 0x0040u; // Numpad 7 -> LS (Sprint)
-    if (down(input, 0x63)) pad.buttons |= 0x0200u; // Numpad 3 -> RB (Frag)
-    if (down(input, 0x6a)) pad.buttons |= 0x0100u; // Numpad * -> LB (Tactical)
-    if (down(input, 0x6e) || down(input, 0xa3)) pad.rightTrigger = 255u; // Numpad . / RCtrl -> Fire
-    if (down(input, 0x6b) || down(input, 0xa1)) pad.leftTrigger = 255u;  // Numpad + / RShift -> ADS
+    // Physical Numpad tracking works identically with NumLock ON OR OFF and never cross-talks with arrows!
+    const int kRight = down(input, 0x66) || numScanDown(input, 0x4Du - 0x47u); // Numpad 6 (scan 0x4D)
+    const int kLeft  = down(input, 0x64) || numScanDown(input, 0x4Bu - 0x47u); // Numpad 4 (scan 0x4B)
+    const int kFwd   = down(input, 0x68) || numScanDown(input, 0x48u - 0x47u); // Numpad 8 (scan 0x48)
+    const int kBack  = down(input, 0x62) || numScanDown(input, 0x50u - 0x47u); // Numpad 2 (scan 0x50)
+    pad.leftX = static_cast<short>((kRight - kLeft) * 32767);
+    pad.leftY = static_cast<short>((kFwd - kBack) * 32767);
+    pad.rightX = static_cast<short>((down(input, 0x27) - down(input, 0x25)) * 32767); // Right/Left Arrows
+    pad.rightY = static_cast<short>((down(input, 0x26) - down(input, 0x28)) * 32767); // Up/Down Arrows
+    if (down(input, 0x60) || numScanDown(input, 0x52u - 0x47u)) pad.buttons |= 0x1000u; // Numpad 0 -> Jump (A)
+    if (down(input, 0x61) || numScanDown(input, 0x4Fu - 0x47u)) pad.buttons |= 0x2000u; // Numpad 1 -> Crouch (B)
+    if (down(input, 0x65) || numScanDown(input, 0x4Cu - 0x47u)) pad.buttons |= 0x4000u; // Numpad 5 -> Reload/Use (X)
+    if (down(input, 0x6D) || numScanDown(input, 0x4Au - 0x47u)) pad.buttons |= 0x8000u; // Numpad - -> Switch (Y)
+    if (down(input, 0x69) || numScanDown(input, 0x49u - 0x47u)) pad.buttons |= 0x0080u; // Numpad 9 -> Melee (RS)
+    if (down(input, 0x67) || numScanDown(input, 0x47u - 0x47u)) pad.buttons |= 0x0040u; // Numpad 7 -> Sprint (LS)
+    if (down(input, 0x63) || numScanDown(input, 0x51u - 0x47u)) pad.buttons |= 0x0200u; // Numpad 3 -> Frag (RB)
+    if (down(input, 0x6A) || numScanDown(input, 13u))           pad.buttons |= 0x0100u; // Numpad * -> Tactical (LB)
+    if (down(input, 0x6E) || numScanDown(input, 0x53u - 0x47u) || down(input, 0xA3)) pad.rightTrigger = 255u; // Numpad . / RCtrl -> Fire
+    if (down(input, 0x6B) || numScanDown(input, 0x4Eu - 0x47u) || down(input, 0xA1)) pad.leftTrigger = 255u;  // Numpad + / RShift -> ADS
 }
 
 void applyPadToCommand(Command* command, float* viewAngles, const float* deltaAngles,
                        const PadState& pad, U32 elapsed, const U32* serverWeapons,
                        U32& prevButtons, U32& stance, U32& stanceHoldMs,
                        U32& targetWeapon, U32& switchHoldMs, bool mergeWithExisting) {
+    if (!mergeWithExisting) {
+        // Strictly zero guest command bits so zero P1 state can ever bleed into P2
+        command->buttons = 0u;
+        command->forward = 0;
+        command->right = 0;
+    }
+
     const signed char fwd = static_cast<signed char>(axisLinear(pad.leftY, 7849));
     const signed char rgt = static_cast<signed char>(axisLinear(pad.leftX, 7849));
     if (!mergeWithExisting || fwd != 0) command->forward = fwd;
@@ -440,6 +619,43 @@ void pushEngineKey(U32 key) {
     que(t, 1u, key, 0u, 0u, nullptr);
 }
 
+void driveUiNavigation(GuestInput& input, const PadState& pad, U32 elapsed) {
+    U32 nav = 0;
+    if ((pad.buttons & 0x0001u) || pad.leftY > 18000) nav |= 1u;   // Up
+    if ((pad.buttons & 0x0002u) || pad.leftY < -18000) nav |= 2u;  // Down
+    if ((pad.buttons & 0x0004u) || pad.leftX < -18000) nav |= 4u;  // Left
+    if ((pad.buttons & 0x0008u) || pad.leftX > 18000) nav |= 8u;   // Right
+    if (pad.buttons & 0x1000u) nav |= 16u;                         // A / Cross -> Enter
+    if (pad.buttons & 0x2000u) nav |= 32u;                         // B / Circle -> Escape
+    if (pad.buttons & 0x0010u) nav |= 64u;                         // Start / Options -> Escape
+
+    const U32 fresh = nav & ~input.p1MenuPrevNav;
+    const U32 clamped = elapsed < 100u ? elapsed : 100u;
+    bool dirRepeat = false;
+    if (nav & 0x0Fu) {
+        if (fresh & 0x0Fu) {
+            input.p1MenuRepeatMs = 0u;
+        } else {
+            input.p1MenuRepeatMs += clamped;
+            if (input.p1MenuRepeatMs >= 210u) {
+                input.p1MenuRepeatMs = 110u;
+                dirRepeat = true;
+            }
+        }
+    } else {
+        input.p1MenuRepeatMs = 0u;
+    }
+    const U32 fire = fresh | (dirRepeat ? (nav & 0x0Fu) : 0u);
+    if (fire & 1u) pushEngineKey(0x9Au);       // K_UPARROW
+    if (fire & 2u) pushEngineKey(0x9Bu);       // K_DOWNARROW
+    if (fire & 4u) pushEngineKey(0x9Cu);       // K_LEFTARROW
+    if (fire & 8u) pushEngineKey(0x9Du);       // K_RIGHTARROW
+    if (fire & 16u) pushEngineKey(0x0Du);      // K_ENTER
+    if (fire & (32u | 64u)) pushEngineKey(0x1Bu); // K_ESCAPE
+    input.p1MenuPrevNav = nav;
+    input.menuPrevButtons = pad.buttons;
+}
+
 void sampleP2Input(GuestInput& input, PadState& pad, U32 admittedPad, U32 time,
                    bool synthetic, bool menuPresent) {
     input.source = 0;
@@ -455,21 +671,21 @@ void sampleP2Input(GuestInput& input, PadState& pad, U32 admittedPad, U32 time,
     }
 
     if (!input.initialized) initialize(input);
+    ensureFreshDevices(input);
     if (!gameHasFocus(input)) return;
 
-    // admittedPad: 1..4 = XInput 0..3, 5 = Keyboard, 6..9 = PlayStation/DirectInput joy 0..3
+    // admittedPad: 1..4 = XInput 0..3, 5 = Keyboard, 6..9 = PlayStation/DirectInput 0..3
     if (admittedPad == 5u) {
         input.padSlot = 0;
         input.fromMenu = 0;
-        if (input.getKeyState) {
-            input.source = 2;
-            keyboardP2(input, pad);
-        }
+        input.source = 2;
+        keyboardP2(input, pad);
         return;
     }
     if ((admittedPad >= 1u && admittedPad <= 4u) || (admittedPad >= 6u && admittedPad <= 9u)) {
         input.padSlot = admittedPad;
         input.fromMenu = 1;
+        if (input.p1PadSlot == admittedPad) input.p1PadSlot = 0;
     } else if (menuPresent && input.fromMenu) {
         input.padSlot = 0;
         input.fromMenu = 0;
@@ -482,7 +698,7 @@ void sampleP2Input(GuestInput& input, PadState& pad, U32 admittedPad, U32 time,
         }
         return;
     }
-    // Auto-latch any Xbox or PlayStation controller pressing START / Options in direct launch
+    // Auto-latch any NON-P1 Xbox or PlayStation controller pressing START / Options in direct launch
     static const U32 scanOrder[8] = {1u, 2u, 3u, 4u, 6u, 7u, 8u, 9u};
     for (U32 i = 0; i < 8u; ++i) {
         const U32 slot = scanOrder[i];
@@ -506,18 +722,21 @@ void handleP1Gamepad(Command* command, float* viewAngles, const float* deltaAngl
                      U32 flags, const U32* serverWeapons) {
     if (!input) return;
     if (!input->initialized) initialize(*input);
+    ensureFreshDevices(*input);
     if (!gameHasFocus(*input)) return;
 
     const bool uiOpen = (flags & 2u) != 0;
     const bool splitActive = (flags & 8u) != 0;
-    const U32 reservedP2 = (p2AdmittedPad >= 1u && p2AdmittedPad <= 4u) ||
-                           (p2AdmittedPad >= 6u && p2AdmittedPad <= 9u)
-                           ? p2AdmittedPad : input->padSlot;
+    const U32 reservedP2 = ((p2AdmittedPad >= 1u && p2AdmittedPad <= 4u) ||
+                            (p2AdmittedPad >= 6u && p2AdmittedPad <= 9u))
+                           ? p2AdmittedPad : (splitActive ? input->padSlot : 0u);
+    if (splitActive && reservedP2 != 0u && input->p1PadSlot == reservedP2) {
+        input->p1PadSlot = 0u;
+    }
 
-    // Select a controller for P1 that is NEVER the controller assigned to P2
     PadState pad{};
     bool havePad = false;
-    if (input->p1PadSlot && input->p1PadSlot != reservedP2) {
+    if (input->p1PadSlot && (!splitActive || input->p1PadSlot != reservedP2)) {
         havePad = pollUnifiedSlot(*input, input->p1PadSlot, pad);
         if (!havePad) input->p1PadSlot = 0;
     }
@@ -538,47 +757,15 @@ void handleP1Gamepad(Command* command, float* viewAngles, const float* deltaAngl
     if (!havePad) return;
 
     if (uiOpen) {
-        // Native Xbox/PlayStation UI menu navigation (Up/Down/Left/Right/Enter/Escape)
-        U32 nav = 0;
-        if ((pad.buttons & 0x0001u) || pad.leftY > 18000) nav |= 1u;   // Up
-        if ((pad.buttons & 0x0002u) || pad.leftY < -18000) nav |= 2u;  // Down
-        if ((pad.buttons & 0x0004u) || pad.leftX < -18000) nav |= 4u;  // Left
-        if ((pad.buttons & 0x0008u) || pad.leftX > 18000) nav |= 8u;   // Right
-        if (pad.buttons & 0x1000u) nav |= 16u;                         // A / Cross -> Enter
-        if (pad.buttons & 0x2000u) nav |= 32u;                         // B / Circle -> Escape
-        if (pad.buttons & 0x0010u) nav |= 64u;                         // Start / Options -> Escape
-
-        const U32 fresh = nav & ~input->p1MenuPrevNav;
-        const U32 clamped = elapsed < 100u ? elapsed : 100u;
-        bool dirRepeat = false;
-        if (nav & 0x0Fu) {
-            if (fresh & 0x0Fu) {
-                input->p1MenuRepeatMs = 0u;
-            } else {
-                input->p1MenuRepeatMs += clamped;
-                if (input->p1MenuRepeatMs >= 210u) {
-                    input->p1MenuRepeatMs = 110u;
-                    dirRepeat = true;
-                }
-            }
-        } else {
-            input->p1MenuRepeatMs = 0u;
+        if (nowTicks(*input) - input->menuLastPollTick >= 100u) {
+            driveUiNavigation(*input, pad, elapsed);
         }
-        const U32 fire = fresh | (dirRepeat ? (nav & 0x0Fu) : 0u);
-        if (fire & 1u) pushEngineKey(0x9Au);       // K_UPARROW
-        if (fire & 2u) pushEngineKey(0x9Bu);       // K_DOWNARROW
-        if (fire & 4u) pushEngineKey(0x9Cu);       // K_LEFTARROW
-        if (fire & 8u) pushEngineKey(0x9Du);       // K_RIGHTARROW
-        if (fire & 16u) pushEngineKey(0x0Du);      // K_ENTER
-        if (fire & (32u | 64u)) pushEngineKey(0x1Bu); // K_ESCAPE
-        input->p1MenuPrevNav = nav;
         input->p1PrevButtons = pad.buttons;
         return;
     }
 
-    // Pause trigger on Start / Options button edge during live gameplay
     if ((pad.buttons & 0x0010u) && !(input->p1PrevButtons & 0x0010u)) {
-        pushEngineKey(0x1Bu);
+        pushEngineKey(0x1Bu); // Pause via Start / Options
     }
 
     if (command && viewAngles && deltaAngles) {
@@ -588,29 +775,103 @@ void handleP1Gamepad(Command* command, float* viewAngles, const float* deltaAngl
     }
 }
 
-bool shouldSwallowP2Key(U32 vk, U32 lParam, const GuestInput* input, U32 admittedPad) {
+// Polled every frame from MENU_JOIN_FRAME (runs in ALL menus from boot).
+// Returns packed bitmask:
+//   bits  0..7 : connectedMask (0..3 XInput, 4..7 PlayStation/DirectInput)
+//   bits  8..15: confirmMask   (A/Cross or Start/Options currently down)
+//   bits 16..23: backMask      (B/Circle currently down)
+U32 handleMenuGamepad(GuestInput* input, U32 p2AdmittedPad, U32 flags) {
+    if (!input) return 0u;
+    if (!input->initialized) initialize(*input);
+    const U32 now = nowTicks(*input);
+    U32 elapsed = input->menuLastPollTick ? (now - input->menuLastPollTick) : 16u;
+    if (elapsed < 8u) {
+        // Avoid double-polling within the same frame, preserve full cached button masks for 180Hz+ displays
+        return input->menuLastResult;
+    }
+    input->menuLastPollTick = now;
+    if (elapsed > 100u) elapsed = 100u;
+
+    ensureFreshDevices(*input);
+    const bool focused = gameHasFocus(*input);
+    const bool suppressJoinPad = (flags & 1u) != 0; // On mw3_so_join wait screen
+    const bool uiActive = (flags & 2u) != 0;
+    const bool splitActive = (flags & 8u) != 0;
+    const U32 reservedP2 = ((p2AdmittedPad >= 1u && p2AdmittedPad <= 4u) ||
+                            (p2AdmittedPad >= 6u && p2AdmittedPad <= 9u))
+                           ? p2AdmittedPad : (splitActive ? input->padSlot : 0u);
+    if (splitActive && reservedP2 != 0u && input->p1PadSlot == reservedP2) {
+        input->p1PadSlot = 0u;
+    }
+
+    U32 connected = 0u, confirm = 0u, back = 0u;
+    PadState activeP1{};
+    bool haveP1 = false;
+    static const U32 scanOrder[8] = {1u, 2u, 3u, 4u, 6u, 7u, 8u, 9u};
+    for (U32 i = 0; i < 8u; ++i) {
+        const U32 slot = scanOrder[i];
+        PadState cand{};
+        if (!pollUnifiedSlot(*input, slot, cand)) continue;
+        connected |= (1u << i);
+        if (cand.buttons & 0x1010u) confirm |= (1u << i); // A/Cross or Start/Options
+        if (cand.buttons & 0x2000u) back |= (1u << i);    // B/Circle
+        if (!focused || !uiActive) continue;
+        if (splitActive && slot == reservedP2) continue;
+        if (slot == input->p1PadSlot) {
+            activeP1 = cand;
+            haveP1 = true;
+        } else if (!haveP1 && !suppressJoinPad && padHasActivity(cand)) {
+            input->p1PadSlot = slot;
+            activeP1 = cand;
+            haveP1 = true;
+        }
+    }
+
+    if (focused && uiActive && haveP1 && !(suppressJoinPad && input->p1PadSlot != reservedP2 && reservedP2 == 0u && (confirm & (1u << ((input->p1PadSlot >= 6u) ? (input->p1PadSlot - 2u) : (input->p1PadSlot - 1u)))))) {
+        // When NOT waiting on mw3_so_join with no P2 joined yet, navigate menus freely
+        if (!suppressJoinPad || reservedP2 != 0u) {
+            driveUiNavigation(*input, activeP1, elapsed);
+        }
+    } else if (!uiActive) {
+        input->p1MenuPrevNav = 0u;
+    }
+    const U32 packed = (connected & 0xFFu) | ((confirm & 0xFFu) << 8) | ((back & 0xFFu) << 16);
+    input->menuLastResult = packed;
+    return packed;
+}
+
+bool shouldSwallowP2Key(U32 vk, U32 lParam, GuestInput* input, U32 admittedPad, bool isKeyDown) {
+    // Track physical non-extended Numpad scancodes regardless of NumLock ON/OFF!
+    const U32 sc = (lParam >> 16) & 0xFFu;
+    const bool ext = (lParam & 0x01000000u) != 0;
+    const bool isPhysicalNumpad = (!ext && ((sc >= 0x47u && sc <= 0x53u) || sc == 0x37u));
+    if (input && isPhysicalNumpad) {
+        const U32 bit = (sc == 0x37u) ? 13u : (sc - 0x47u);
+        if (isKeyDown) input->p2NumScanMask |= (1u << bit);
+        else input->p2NumScanMask &= ~(1u << bit);
+    }
+
     // Only swallow dedicated P2 keys when P2 is actually using keyboard
     const bool p2UsesGamepad = (admittedPad >= 1u && admittedPad <= 4u) ||
                                (admittedPad >= 6u && admittedPad <= 9u) ||
                                (input && input->padSlot != 0u && admittedPad != 5u);
     if (p2UsesGamepad) return false;
 
-    // Arrow keys (aim for P2) and Numpad keys (movement & actions for P2)
-    if (vk >= 0x25u && vk <= 0x28u) return true; // VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN
-    if (vk >= 0x60u && vk <= 0x6Bu) return true; // VK_NUMPAD0..9, VK_MULTIPLY, VK_ADD
-    if (vk == 0x6Du || vk == 0x6Eu) return true; // VK_SUBTRACT, VK_DECIMAL
-    // Right Ctrl (extended VK_CONTROL) and Right Shift (scancode 0x36) -> never block Left Ctrl/Shift!
-    if (vk == 0x11u && (lParam & 0x01000000u)) return true;
-    if (vk == 0x10u && (((lParam >> 16) & 0xFFu) == 0x36u)) return true;
+    if (isPhysicalNumpad) return true;
+    if (vk >= 0x25u && vk <= 0x28u) return true; // Arrows (P2 aim)
+    if (vk >= 0x60u && vk <= 0x6Eu) return true; // Numpad VKs
+    if (vk == 0x11u && ext) return true;          // Right Ctrl (P2 fire)
+    if (vk == 0x10u && sc == 0x36u) return true;  // Right Shift (P2 ADS)
     return false;
 }
 
 } // namespace
 
 // Entry point dispatcher:
-//   flags bit 31 == 0: P2 guest command builder (legacy ABI preserved!)
-//   flags bit 31 == 1, bit 30 == 0: P1 native Xbox/PlayStation gamepad overlay & menu nav
-//   flags bit 31 == 1, bit 30 == 1: MainWndProc P2 keyboard filter (returns 1 in EAX to swallow key)
+//   flags bit 31 == 0                        : P2 guest command builder (legacy ABI preserved)
+//   flags bit 31 == 1, bit 30 == 0, bit 29==0: P1 native Xbox/PlayStation gamepad overlay
+//   flags bit 31 == 1, bit 30 == 0, bit 29==1: UI menu-wide controller poll & nav (returns packed mask)
+//   flags bit 31 == 1, bit 30 == 1           : MainWndProc P2 key filter (bit 29 = isKeyDown; returns 1 to swallow)
 extern "C" __attribute__((section(".entry")))
 U32 build_guest_input(Command* command, float* viewAngles, const float* deltaAngles,
                       GuestInput* input, U32 admittedPad, U32 elapsed,
@@ -619,7 +880,11 @@ U32 build_guest_input(Command* command, float* viewAngles, const float* deltaAng
         if (flags & 0x40000000u) {
             const U32 vk = reinterpret_cast<U32>(command);
             const U32 lParam = reinterpret_cast<U32>(viewAngles);
-            return shouldSwallowP2Key(vk, lParam, input, admittedPad) ? 1u : 0u;
+            const bool isKeyDown = (flags & 0x20000000u) != 0;
+            return shouldSwallowP2Key(vk, lParam, input, admittedPad, isKeyDown) ? 1u : 0u;
+        }
+        if (flags & 0x20000000u) {
+            return handleMenuGamepad(input, admittedPad, flags & 0x0FFFFFFFu);
         }
         handleP1Gamepad(command, viewAngles, deltaAngles, input, admittedPad, elapsed, flags, serverWeapons);
         return 0u;

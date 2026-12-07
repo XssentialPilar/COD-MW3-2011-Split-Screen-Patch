@@ -1,5 +1,8 @@
 // Camera images stay on the D3D9 device. The engine's render-target shutdown
 // calls this compositor with tag zero before resetting or releasing the device.
+// Performance-optimized: Camera 0 captures into its offscreen target and skips
+// intermediate Present() (removing the blocking VSync half-frame stall & 2-3 GPU
+// StretchRect copies); Camera 1 captures, composites both halves, and Presents once.
 namespace {
 
 struct Rect {
@@ -26,6 +29,7 @@ struct FrameTrace {
 };
 
 constexpr int no_pair = 1;
+constexpr int skip_present = 2;
 constexpr int invalid_frame = -2147467259;
 constexpr unsigned linear_filter = 2;
 static_assert(sizeof(FrameTrace) <= 176 - 124);
@@ -114,6 +118,12 @@ int compose(FrameTrace& trace, void* device, void* back_buffer, unsigned camera)
 
     ++trace.updated[camera];
     cache.ready |= 1u << camera;
+
+    // Camera 0 updates top-half image only; skip intermediate Present() and blits
+    // so both halves composite and present together on Camera 1 in a single Present().
+    if (camera == 0)
+        return skip_present;
+
     if (cache.ready != 3)
         return no_pair;
 

@@ -77,9 +77,16 @@ G_INIT_GAME_ENTRY = 0x1780
 CLIENT_SPAWN_POINT_ENTRY = 0x1860
 CLIENT_END_FRAME_ENTRY = 0x1910
 KEY_FILTER_ENTRY = 0x19C0
+KEY_FILTER_UP_ENTRY = 0x19E0
 SND_DIST_SQ_ENTRY = 0x1A70
 SND_3D_UPDATE_ENTRY = 0x1AD0
 SND_3D_PAN_ENTRY = 0x1B30
+SND_NEAREST_DIST_ENTRY = 0x1BA0
+SND_IS_IN_RANGE_ENTRY = 0x1C10
+SND_STOP_OLDEST_ENTRY = 0x1C80
+SND_RESET_LISTENER_ENTRY = 0x1D40
+SCRPLACE_EPILOGUE_ENTRY = 0x1E10
+RENDER_ASPECT_ENTRY = 0x1E70
 NATIVE_SOUND_LISTENER = 0x42C8F7
 NATIVE_CALC_FOV_TAN = 0x5748CD
 NATIVE_SNAPSHOT_PLAYER_FILTER = 0x6528C7
@@ -90,12 +97,20 @@ NATIVE_WM_KEYUP_MAPKEY = 0x401D8C
 NATIVE_SND_DIST_SQ = 0x5381E0
 NATIVE_SND_3D_UPDATE = 0x4C72F0
 NATIVE_SND_3D_PAN = 0x47FD40
+NATIVE_SND_ATTENUATE_DIST = 0x4147AB
+NATIVE_SND_CHAN_VOL_DIST = 0x62D3B0
+NATIVE_SND_START_ALIAS_DIST = 0x6B269A
+NATIVE_SND_IS_IN_RANGE = 0x6B2BFC
+NATIVE_SND_STOP_OLDEST = 0x6B23B7
+NATIVE_SND_RESET_LISTENER = 0x48F0F0
+NATIVE_SCRPLACE_EPILOGUE = 0x583F62
+NATIVE_RENDER_ASPECT = 0x67A0AE
 CAMERA_STATE_SAVE_OFFSET = 0x43000
 NATIVE_PLAYER_STATE_BYTES = 0xAD54
 GUEST_VIEW_STATE_BYTES = 0x600
 PRIMARY_PREDICTION_ENTRY = 0x1000
 PRIMARY_POST_PREDICTION_ENTRY = 0x10A0
-SPLIT_COMPOSITOR_ENTRY = 0x1E00
+SPLIT_COMPOSITOR_ENTRY = 0x2400
 WORLD_FRAME_RESET = 0x47C695
 RENDER_TARGET_SHUTDOWN = 0x67A560
 WORLD_PRESENT_BUFFER = 0x691EE2
@@ -277,9 +292,16 @@ def assemble_command_probe(code_address, p2_connection_state, p2_client, pulse_a
             f"-DCLIENT_SPAWN_POINT_ENTRY={CLIENT_SPAWN_POINT_ENTRY:#x}",
             f"-DCLIENT_END_FRAME_ENTRY={CLIENT_END_FRAME_ENTRY:#x}",
             f"-DKEY_FILTER_ENTRY={KEY_FILTER_ENTRY:#x}",
+            f"-DKEY_FILTER_UP_ENTRY={KEY_FILTER_UP_ENTRY:#x}",
             f"-DSND_DIST_SQ_ENTRY={SND_DIST_SQ_ENTRY:#x}",
             f"-DSND_3D_UPDATE_ENTRY={SND_3D_UPDATE_ENTRY:#x}",
             f"-DSND_3D_PAN_ENTRY={SND_3D_PAN_ENTRY:#x}",
+            f"-DSND_NEAREST_DIST_ENTRY={SND_NEAREST_DIST_ENTRY:#x}",
+            f"-DSND_IS_IN_RANGE_ENTRY={SND_IS_IN_RANGE_ENTRY:#x}",
+            f"-DSND_STOP_OLDEST_ENTRY={SND_STOP_OLDEST_ENTRY:#x}",
+            f"-DSND_RESET_LISTENER_ENTRY={SND_RESET_LISTENER_ENTRY:#x}",
+            f"-DSCRPLACE_EPILOGUE_ENTRY={SCRPLACE_EPILOGUE_ENTRY:#x}",
+            f"-DRENDER_ASPECT_ENTRY={RENDER_ASPECT_ENTRY:#x}",
             f"-DCOMPOSITOR_SHUTDOWN_ENTRY={COMPOSITOR_SHUTDOWN_ENTRY:#x}",
             f"-DSCRIPT_SPLIT_SCREEN_ENTRY={SCRIPT_SPLIT_SCREEN_ENTRY:#x}",
             f"-DSURVIVAL_PRECACHE_ENTRY={SURVIVAL_PRECACHE_ENTRY:#x}",
@@ -346,7 +368,8 @@ def assemble_native_component(code_address, source_name, entry_name):
     return result
 
 
-def assemble_menu_probe(code_address, data_address):
+def assemble_menu_probe(code_address, data_address, guest_input_address=0,
+                        guest_input_state_address=0, p1_keycatchers_address=0):
     sources = Path(__file__).parent
     with tempfile.TemporaryDirectory(prefix="iw5-menu-build-") as temporary:
         temp = Path(temporary)
@@ -366,12 +389,19 @@ def assemble_menu_probe(code_address, data_address):
             ASSERT(specops_menu_entry == {code_address:#x}, "Unexpected menu entry")
             ASSERT(specops_join_frame == {code_address + MENU_JOIN_ENTRY:#x}, "Unexpected join entry")
         """, encoding="ascii")
+        extra_defs = []
+        if guest_input_address:
+            extra_defs.extend([
+                f"-DGUEST_INPUT_ADDRESS={guest_input_address:#x}",
+                f"-DGUEST_INPUT_STATE_ADDRESS={guest_input_state_address:#x}",
+                f"-DP1_KEYCATCHERS_ADDRESS={p1_keycatchers_address:#x}",
+            ])
         subprocess.run([
             "clang++", "--target=i686-unknown-none-elf", "-march=i686", "-mno-sse", "-mno-sse2",
             "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-pic",
             "-fno-exceptions", "-fno-rtti", "-fno-stack-protector", "-fshort-wchar",
-            f"-DMENU_DATA_ADDRESS={data_address:#x}", "-c", str(sources / "specops_menu_probe.cpp"),
-            "-o", str(code),
+            f"-DMENU_DATA_ADDRESS={data_address:#x}", *extra_defs,
+            "-c", str(sources / "specops_menu_probe.cpp"), "-o", str(code),
         ], check=True)
         subprocess.run(["clang++", "--target=i686-unknown-none-elf", "-c",
                         str(sources / "specops_menu_entry.S"), "-o", str(entry)], check=True)
@@ -661,7 +691,13 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
             menu_offset = align(len(code), 16)
             menu_address = code_va + menu_offset
             code += b"\xCC" * (menu_offset - len(code))
-            code += assemble_menu_probe(menu_address, new_input + MENU_DATA_OFFSET)
+            code += assemble_menu_probe(
+                menu_address,
+                new_input + MENU_DATA_OFFSET,
+                guest_input_address,
+                (render_data + 560) if render_data else 0,
+                new_input + CONNECTION_OFFSET,
+            )
             menu_rva = MENU_OPEN - opt.ImageBase
             if pe.get_data(menu_rva, 7) != bytes.fromhex("51 53 55 56 33 ED 57"):
                 raise ValueError("The original menu-open entry could not be verified")
@@ -739,7 +775,10 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 (NATIVE_CLIENT_SPAWN_SELECT, "E8 39 A9 02 00", CLIENT_SPAWN_POINT_ENTRY),
                 (NATIVE_CLIENT_END_FRAME, "E8 7B CB F2 FF", CLIENT_END_FRAME_ENTRY),
                 (NATIVE_WM_KEYDOWN_MAPKEY, "E8 16 E0 22 00", KEY_FILTER_ENTRY),
-                (NATIVE_WM_KEYUP_MAPKEY, "E8 DF DF 22 00", KEY_FILTER_ENTRY),
+                (NATIVE_WM_KEYUP_MAPKEY, "E8 DF DF 22 00", KEY_FILTER_UP_ENTRY),
+                (NATIVE_SND_ATTENUATE_DIST, "E8 D0 E7 02 00", SND_NEAREST_DIST_ENTRY),
+                (NATIVE_SND_CHAN_VOL_DIST, "E8 CB 5B E1 FF", SND_NEAREST_DIST_ENTRY),
+                (NATIVE_SND_START_ALIAS_DIST, "E8 E1 08 D9 FF", SND_NEAREST_DIST_ENTRY),
                 (0x54C5FC, "E8 5F F3 01 00", PRIMARY_PREDICTION_ENTRY),
                 (0x4C3044, "E8 27 5E FF FF", PRIMARY_POST_PREDICTION_ENTRY),
             ):
@@ -751,11 +790,16 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 opcode = b"\xE8" if original_instruction[0] == 0xE8 else b"\xE9"
                 jump = code_va + entry - (site + 5)
                 staged[offset:offset + 5] = opcode + struct.pack("<i", jump)
-            # Dual-camera 3D audio hooks: SND_GetListenerDistSq, SND_3DUpdate, SND_3DPan
+            # Dual-camera 3D audio + universal 2D aspect/HUD hooks
             for site, stock_hex, entry in (
                 (NATIVE_SND_DIST_SQ, "83 EC 14 80 3D 30 69 81 02 00", SND_DIST_SQ_ENTRY),
                 (NATIVE_SND_3D_UPDATE, "83 EC 18 56 8B 74 24 24", SND_3D_UPDATE_ENTRY),
                 (NATIVE_SND_3D_PAN, "83 EC 18 8B 4C 24 20", SND_3D_PAN_ENTRY),
+                (NATIVE_SND_IS_IN_RANGE, "D9 05 F8 68 81 02", SND_IS_IN_RANGE_ENTRY),
+                (NATIVE_SND_STOP_OLDEST, "D9 05 F8 68 81 02", SND_STOP_OLDEST_ENTRY),
+                (NATIVE_SND_RESET_LISTENER, "8B 4C 24 04 8B C1", SND_RESET_LISTENER_ENTRY),
+                (NATIVE_SCRPLACE_EPILOGUE, "D9 5B 68 5B C3", SCRPLACE_EPILOGUE_ENTRY),
+                (NATIVE_RENDER_ASPECT, "DB 44 24 0C DC 0D 70 A1 83 00", RENDER_ASPECT_ENTRY),
             ):
                 expected = bytes.fromhex(stock_hex)
                 rva = site - opt.ImageBase

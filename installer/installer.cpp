@@ -357,8 +357,8 @@ static bool register_uninstaller(const wchar_t* target_dir, const wchar_t* unins
     wstr_cat(cmd, MAX_PATH * 3, target_dir);
     wstr_cat(cmd, MAX_PATH * 3, L"\"");
 
-    set_sz(L"DisplayName", L"MW3 Native Split Screen (Pre-Alpha)");
-    set_sz(L"DisplayVersion", L"0.1-prealpha");
+    set_sz(L"DisplayName", L"MW3 Native Split Screen (v0.3.0-prealpha)");
+    set_sz(L"DisplayVersion", L"0.3.0-prealpha");
     set_sz(L"Publisher", L"MW3 Native Split Screen Project");
     set_sz(L"InstallLocation", target_dir);
     set_sz(L"UninstallString", cmd);
@@ -491,7 +491,7 @@ static bool perform_install(HWND hWnd, const wchar_t* target_dir, bool replace_e
     wchar_t iw5_exe[MAX_PATH * 2];
     path_join(iw5_exe, MAX_PATH * 2, target_dir, L"iw5sp.exe");
     const wchar_t* args_menu = L"+set r_displayMode windowed +set r_mode 1280x720 +set r_aaSamples 1 +set com_maxfps 120 +set r_vsync 0";
-    const wchar_t* args_direct = L"+set r_displayMode windowed +set r_mode 1280x720 +set r_aaSamples 1 +set com_maxfps 120 +set r_vsync 0 +set solo_play 0 +set ui_online_coop 0 +set specialops 1 +set so_survival 1 +set ui_load_so_level so_survival_mp_paris +devmap so_survival_mp_paris";
+    const wchar_t* args_direct = L"+set r_displayMode windowed +set r_mode 1280x720 +set r_aaSamples 1 +set com_maxfps 0 +set r_vsync 0 +set splitscreen 1 +set solo_play 0 +set ui_online_coop 0 +set specialops 1 +set so_survival 1 +set ui_load_so_level so_survival_mp_paris +devmap so_survival_mp_paris";
 
     CoInitialize(nullptr);
     if (sc_game) {
@@ -965,7 +965,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
                     wchar_t iw5[MAX_PATH * 2];
                     path_join(iw5, MAX_PATH * 2, g_app.target_dir, L"iw5sp.exe");
                     const wchar_t* args = launch_direct
-                        ? L"+set r_displayMode windowed +set r_mode 1280x720 +set r_aaSamples 1 +set com_maxfps 120 +set r_vsync 0 +set solo_play 0 +set ui_online_coop 0 +set specialops 1 +set so_survival 1 +set ui_load_so_level so_survival_mp_paris +devmap so_survival_mp_paris"
+                        ? L"+set r_displayMode windowed +set r_mode 1280x720 +set r_aaSamples 1 +set com_maxfps 0 +set r_vsync 0 +set splitscreen 1 +set solo_play 0 +set ui_online_coop 0 +set specialops 1 +set so_survival 1 +set ui_load_so_level so_survival_mp_paris +devmap so_survival_mp_paris"
                         : L"+set r_displayMode windowed +set r_mode 1280x720 +set r_aaSamples 1 +set com_maxfps 120 +set r_vsync 0";
                     ShellExecuteW(nullptr, L"open", iw5, args, g_app.target_dir, SW_SHOWNORMAL);
                 }

@@ -231,8 +231,10 @@ struct MenuStorage {
     char lblSwitchBuf[64];
     char lblDeleteBuf[64];
     char lblStatusBuf[80];
+    U32 lastFocusPoll;     // unused placeholder for alignment
+    U32 reservedPadMenu[4];
     const Byte* items[originalCount + itemsPerRow];
-    alignas(4) Byte arena[0x3F000];
+    alignas(4) Byte arena[0x3E800];
 };
 static_assert(__builtin_offsetof(MenuStorage, joinedPad) == 40);
 static_assert(__builtin_offsetof(MenuStorage, splitSessionActive) == 64);
@@ -280,7 +282,12 @@ constexpr char actUseScript[] = "\"play\" \"mouse_click\" ; \"open\" \"mw3_so_pr
 constexpr char actNextScript[] = "\"play\" \"mouse_click\" ; \"open\" \"mw3_so_prof_next\" ; ";
 constexpr char actNewScript[] = "\"play\" \"mouse_click\" ; \"open\" \"mw3_so_prof_new\" ; ";
 constexpr char actDelScript[] = "\"play\" \"mouse_click\" ; \"open\" \"mw3_so_prof_del\" ; ";
-constexpr char actSoloSentinel[] = "\"open\" \"mw3_so_mode_solo\" ; ";
+constexpr char actSoloSentinel[] = "\"setdvar\" \"solo_play\" 1 ; \"open\" \"mw3_so_mode_solo\" ; ";
+
+constexpr const char* profileBtnNames[5] = {
+    "mw3_so_prof_btn_0", "mw3_so_prof_btn_1", "mw3_so_prof_btn_2",
+    "mw3_so_prof_btn_3", "mw3_so_prof_btn_4"
+};
 
 constexpr U32 keyboardSeat = 5;
 constexpr char returnFromJoin[] = "\"close\" \"self\" ; \"open\" \"main_specops\" ; ";
@@ -423,7 +430,7 @@ bool writeFileAtomic(const char* path, const Byte* data, U32 len) {
 }
 
 bool copyFileAtomic(const char* src, const char* dst) {
-    Byte buf[0x2014];
+    Byte buf[0x4000];
     U32 got = 0;
     if (!readFileExact(src, buf, sizeof(buf), got)) return false;
     return writeFileAtomic(dst, buf, got);
@@ -435,31 +442,68 @@ void ensureProfileDirs() {
     api<CreateDirAFn>(0x7E2120)("players2\\mw3ss_profiles", nullptr);
 }
 
-bool getNativeStatPaths(char* mainOut, char* compOut) {
+void getCurrentXuid(U32& high, U32& low) {
     const auto* account = *reinterpret_cast<const Byte* const*>(0x1EFC584);
-    if (!account) return false;
-    const U32 low = field<U32>(account, 0x112);
-    const U32 high = field<U32>(account, 0x116);
-    if (!low && !high) return false;
-    char* p = appendText(mainOut, "players2\\iw5_md202ef8d_");
-    p = appendHex64(p, high, low);
-    appendText(p, ".stat");
-    p = appendText(compOut, "players2\\iw5_md202ef8d_");
-    p = appendHex64(p, high, low);
-    appendText(p, "_0_0.stat");
-    return true;
+    low = account ? field<U32>(account, 0x112) : 0u;
+    high = account ? field<U32>(account, 0x116) : 0u;
 }
 
-void buildProfileStatPaths(U32 id, char* mainOut, char* compOut, char* bakOut) {
-    char* p = appendText(mainOut, "players2\\mw3ss_profiles\\prof_");
-    p = appendUint(p, id);
+void buildNativeStatPath(char* out, const char* prefix, U32 high, U32 low) {
+    char* p = appendText(out, "players2\\");
+    p = appendText(p, prefix);
+    *p++ = '_';
+    p = appendHex64(p, high, low);
     appendText(p, ".stat");
-    p = appendText(compOut, "players2\\mw3ss_profiles\\prof_");
+}
+
+void buildProfileFilePath(char* out, U32 id, const char* suffix) {
+    char* p = appendText(out, "players2\\mw3ss_profiles\\prof_");
     p = appendUint(p, id);
-    appendText(p, "_0_0.stat");
-    p = appendText(bakOut, "players2\\mw3ss_profiles\\prof_");
-    p = appendUint(p, id);
-    appendText(p, ".stat.bak");
+    appendText(p, suffix);
+}
+
+struct NativeStatPaths {
+    char main[128], mainBak[128];
+    char s00[128], s00Bak[128];
+    char s05[128], s05Bak[128];
+};
+
+void getAllNativeStatPaths(NativeStatPaths& paths) {
+    U32 high = 0u, low = 0u;
+    getCurrentXuid(high, low);
+    buildNativeStatPath(paths.main, "iw5_md202ef8d", high, low);
+    buildNativeStatPath(paths.mainBak, "iw5_md202ef8d.bak", high, low);
+    buildNativeStatPath(paths.s00, "iw5_md202ef8d_0_0", high, low);
+    buildNativeStatPath(paths.s00Bak, "iw5_md202ef8d_0_0.bak", high, low);
+    buildNativeStatPath(paths.s05, "iw5_md202ef8d_0_5", high, low);
+    buildNativeStatPath(paths.s05Bak, "iw5_md202ef8d_0_5.bak", high, low);
+}
+
+// Flush live in-memory player stats into native encrypted .stat + .bak files immediately
+void flushEngineStatsToDisk() {
+    auto* loaded = reinterpret_cast<Byte*>(0x17668B1);
+    auto* dirty1 = reinterpret_cast<Byte*>(0x17668B3);
+    auto* dirty2 = reinterpret_cast<Byte*>(0x17668B5);
+    auto* busy   = reinterpret_cast<Byte*>(0x17668B6);
+    if (*loaded && !*busy) {
+        *dirty1 = 1u;
+        *dirty2 = 1u;
+        using SaveStatsFn = void (__cdecl *)(int);
+        reinterpret_cast<SaveStatsFn>(0x484990)(0);
+    }
+}
+
+// Force IW5's in-memory LiveStorage buffer to load the newly selected profile (or reset groups 0 & 1 cleanly)
+void reloadEngineStatsFromDisk(bool freshProfile) {
+    if (freshProfile) {
+        using ResetStatsFn = void (__cdecl *)(int, int);
+        reinterpret_cast<ResetStatsFn>(0x49F900)(0, 0);
+        reinterpret_cast<ResetStatsFn>(0x49F900)(0, 1);
+        flushEngineStatsToDisk();
+    } else {
+        using ReadStatsFn = void (__cdecl *)(int);
+        reinterpret_cast<ReadStatsFn>(0x4E7BB0)(0);
+    }
 }
 
 bool getFileWriteTime(const char* path, U32& low, U32& high) {
@@ -485,19 +529,27 @@ void saveProfileDb(MenuStorage& storage) {
                     reinterpret_cast<const Byte*>(&storage.profDb), sizeof(storage.profDb));
 }
 
-void snapshotActiveToProfile(MenuStorage& storage, U32 profId) {
+void snapshotActiveToProfile(MenuStorage& storage, U32 profId, bool flushLive = true) {
     if (!profId) return;
-    char natMain[128], natComp[128];
-    if (!getNativeStatPaths(natMain, natComp)) return;
-    char pMain[128], pComp[128], pBak[128];
-    buildProfileStatPaths(profId, pMain, pComp, pBak);
+    if (flushLive && profId == storage.profDb.activeId) {
+        flushEngineStatsToDisk();
+    }
+    NativeStatPaths nat{};
+    getAllNativeStatPaths(nat);
+    char pMain[128], pBak[128], p00[128], p05[128];
+    buildProfileFilePath(pMain, profId, ".stat");
+    buildProfileFilePath(pBak, profId, ".stat.bak");
+    buildProfileFilePath(p00, profId, "_0_0.stat");
+    buildProfileFilePath(p05, profId, "_0_5.stat");
     ensureProfileDirs();
     // Preserve previous profile snapshot as .bak before replacing
     copyFileAtomic(pMain, pBak);
-    if (copyFileAtomic(natMain, pMain)) {
-        copyFileAtomic(natComp, pComp);
+    const bool okMain = copyFileAtomic(nat.main, pMain);
+    const bool ok00 = copyFileAtomic(nat.s00, p00);
+    const bool ok05 = copyFileAtomic(nat.s05, p05);
+    if (okMain || ok00 || ok05) {
         U32 tl = 0, th = 0;
-        getFileWriteTime(natMain, tl, th);
+        if (!getFileWriteTime(nat.main, tl, th)) getFileWriteTime(nat.s00, tl, th);
         storage.lastNativeWriteLow = tl;
         storage.lastNativeWriteHigh = th;
         for (U32 i = 0; i < storage.profDb.count; ++i) {
@@ -549,20 +601,21 @@ void loadProfileDb(MenuStorage& storage) {
             break;
         }
     }
-    char natMain[128], natComp[128];
-    if (getNativeStatPaths(natMain, natComp)) {
-        getFileWriteTime(natMain, storage.lastNativeWriteLow, storage.lastNativeWriteHigh);
+    NativeStatPaths nat{};
+    getAllNativeStatPaths(nat);
+    if (!getFileWriteTime(nat.main, storage.lastNativeWriteLow, storage.lastNativeWriteHigh)) {
+        getFileWriteTime(nat.s00, storage.lastNativeWriteLow, storage.lastNativeWriteHigh);
     }
 }
 
 void syncActiveProfileMirror(MenuStorage& storage) {
     if (!storage.profLoaded || !storage.profDb.activeId) return;
-    char natMain[128], natComp[128];
-    if (!getNativeStatPaths(natMain, natComp)) return;
+    NativeStatPaths nat{};
+    getAllNativeStatPaths(nat);
     U32 tl = 0, th = 0;
-    if (!getFileWriteTime(natMain, tl, th)) return;
+    if (!getFileWriteTime(nat.main, tl, th) && !getFileWriteTime(nat.s00, tl, th)) return;
     if (tl != storage.lastNativeWriteLow || th != storage.lastNativeWriteHigh) {
-        snapshotActiveToProfile(storage, storage.profDb.activeId);
+        snapshotActiveToProfile(storage, storage.profDb.activeId, false);
     }
 }
 
@@ -598,41 +651,74 @@ void refreshProfileLabels(MenuStorage& storage) {
     storage.profDisp.deleteLabel->data = reinterpret_cast<U32>(storage.lblDeleteBuf);
 }
 
+void activateProfileStats(MenuStorage& storage, U32 targetId) {
+    NativeStatPaths nat{};
+    getAllNativeStatPaths(nat);
+    char pMain[128], pBak[128], p00[128], p05[128];
+    buildProfileFilePath(pMain, targetId, ".stat");
+    buildProfileFilePath(pBak, targetId, ".stat.bak");
+    buildProfileFilePath(p00, targetId, "_0_0.stat");
+    buildProfileFilePath(p05, targetId, "_0_5.stat");
+    using DeleteFileAFn = int (__attribute__((stdcall)) *)(const char*);
+    const auto delFile = api<DeleteFileAFn>(0x7E230C);
+
+    bool restored = false;
+    if (copyFileAtomic(pMain, nat.main)) {
+        copyFileAtomic(pMain, nat.mainBak);
+        restored = true;
+    } else if (copyFileAtomic(pBak, nat.main)) {
+        copyFileAtomic(pBak, nat.mainBak);
+        restored = true;
+    } else {
+        delFile(nat.main);
+        delFile(nat.mainBak);
+    }
+
+    if (copyFileAtomic(p00, nat.s00)) {
+        copyFileAtomic(p00, nat.s00Bak);
+        restored = true;
+    } else {
+        delFile(nat.s00);
+        delFile(nat.s00Bak);
+    }
+
+    if (copyFileAtomic(p05, nat.s05)) {
+        copyFileAtomic(p05, nat.s05Bak);
+        restored = true;
+    } else {
+        delFile(nat.s05);
+        delFile(nat.s05Bak);
+    }
+
+    storage.profDb.activeId = targetId;
+    reloadEngineStatsFromDisk(!restored);
+    if (!restored) {
+        snapshotActiveToProfile(storage, targetId, false);
+    }
+    if (!getFileWriteTime(nat.main, storage.lastNativeWriteLow, storage.lastNativeWriteHigh)) {
+        getFileWriteTime(nat.s00, storage.lastNativeWriteLow, storage.lastNativeWriteHigh);
+    }
+}
+
 void applySelectedProfile(MenuStorage& storage, const Byte* context) {
     loadProfileDb(storage);
     if (storage.selectedIdx >= storage.profDb.count) storage.selectedIdx = 0;
     const U32 targetId = storage.profDb.entries[storage.selectedIdx].id;
     const U32 prevId = storage.profDb.activeId;
 
-    // 1. Safely snapshot previous profile's progress before switching
+    // 1. Flush & safely snapshot previous profile's progress before switching
     if (prevId && prevId != targetId) {
-        snapshotActiveToProfile(storage, prevId);
+        snapshotActiveToProfile(storage, prevId, true);
     }
 
-    // 2. Restore target profile's isolated .stat (or clean slot if fresh profile)
-    char natMain[128], natComp[128];
-    if (getNativeStatPaths(natMain, natComp)) {
-        char pMain[128], pComp[128], pBak[128];
-        buildProfileStatPaths(targetId, pMain, pComp, pBak);
-        using DeleteFileAFn = int (__attribute__((stdcall)) *)(const char*);
-        if (copyFileAtomic(pMain, natMain)) {
-            copyFileAtomic(pComp, natComp);
-        } else if (copyFileAtomic(pBak, natMain)) {
-            copyFileAtomic(pComp, natComp);
-        } else {
-            // Fresh brand-new profile: clear active native stat files so it starts clean
-            api<DeleteFileAFn>(0x7E230C)(natMain);
-            api<DeleteFileAFn>(0x7E230C)(natComp);
-        }
-        getFileWriteTime(natMain, storage.lastNativeWriteLow, storage.lastNativeWriteHigh);
-    }
+    // 2. Restore target profile into BOTH disk + live engine RAM (or reset cleanly for brand-new profile)
+    activateProfileStats(storage, targetId);
 
-    storage.profDb.activeId = targetId;
     storage.deleteConfirmArmed = 0;
     saveProfileDb(storage);
     refreshProfileLabels(storage);
 
-    // Close profile manager so user enters main_specops immediately with chosen profile active
+    // Close profile manager so user enters main_specops immediately with chosen profile live in memory!
     using NamedMenu = void (*)(const Byte*, const char*);
     reinterpret_cast<NamedMenu>(0x5262A0)(context, "mw3_so_profile");
 }
@@ -676,12 +762,16 @@ void deleteSelectedProfile(MenuStorage& storage) {
     storage.deleteConfirmArmed = 0;
     if (storage.selectedIdx >= storage.profDb.count) storage.selectedIdx = 0;
     const U32 delId = storage.profDb.entries[storage.selectedIdx].id;
-    char pMain[128], pComp[128], pBak[128];
-    buildProfileStatPaths(delId, pMain, pComp, pBak);
+    char pMain[128], pBak[128], p00[128], p05[128];
+    buildProfileFilePath(pMain, delId, ".stat");
+    buildProfileFilePath(pBak, delId, ".stat.bak");
+    buildProfileFilePath(p00, delId, "_0_0.stat");
+    buildProfileFilePath(p05, delId, "_0_5.stat");
     using DeleteFileAFn = int (__attribute__((stdcall)) *)(const char*);
     api<DeleteFileAFn>(0x7E230C)(pMain);
-    api<DeleteFileAFn>(0x7E230C)(pComp);
     api<DeleteFileAFn>(0x7E230C)(pBak);
+    api<DeleteFileAFn>(0x7E230C)(p00);
+    api<DeleteFileAFn>(0x7E230C)(p05);
 
     for (U32 i = storage.selectedIdx; i + 1u < storage.profDb.count; ++i) {
         storage.profDb.entries[i] = storage.profDb.entries[i + 1u];
@@ -699,7 +789,8 @@ void deleteSelectedProfile(MenuStorage& storage) {
     }
     if (storage.selectedIdx >= storage.profDb.count) storage.selectedIdx = 0;
     if (storage.profDb.activeId == delId) {
-        storage.profDb.activeId = storage.profDb.entries[storage.selectedIdx].id;
+        const U32 nextActive = storage.profDb.entries[storage.selectedIdx].id;
+        activateProfileStats(storage, nextActive);
     }
     saveProfileDb(storage);
     refreshProfileLabels(storage);
@@ -1051,24 +1142,62 @@ Byte* buildProfileManager(MenuStorage& storage, const Byte* textSource,
     field<U32>(statusItem, itemTextAlignment) = 9;
     items[4] = statusItem;
 
+    // Ensure every profile button has its own unique name and updated itemFocus row/selection
+    auto configureProfileBtn = [&](Byte* btn, U32 rowIdx) {
+        const char* btnName = profileBtnNames[rowIdx];
+        field<const char*>(btn, 0) = btnName;
+        const auto* origFocus = field<const HandlerSet*>(btn, itemFocus);
+        if (!origFocus || !origFocus->handlers || !origFocus->count || origFocus->count > 32) return;
+        auto* copy = reserve<HandlerSet>(storage);
+        auto** ptrs = reserve<const Handler*>(storage, origFocus->count * sizeof(Handler*));
+        if (!copy || !ptrs) return;
+        for (U32 i = 0; i < origFocus->count; ++i) {
+            const Handler* h = origFocus->handlers[i];
+            ptrs[i] = h;
+            if (!h || (h->type != 4 && h->type != 6)) continue;
+            const auto* assign = static_cast<const LocalAssignment*>(h->data);
+            if (!assign || !assign->value || assign->value->count != 1) continue;
+            const bool isRow = (h->type == 4 && textEquals(assign->name, currentRow));
+            const bool isSel = (h->type == 6 && textEquals(assign->name, selection));
+            if (!isRow && !isSel) continue;
+            auto* val = copyStatement(storage, assign->value);
+            if (!val) continue;
+            auto& tok = *const_cast<Token*>(val->tokens);
+            if (isRow && tok.kind == 1 && tok.type == 0) tok.data = rowIdx;
+            else if (isSel && tok.kind == 1 && tok.type == 2) tok.data = reinterpret_cast<U32>(btnName);
+            else continue;
+            auto* repAssign = reserve<LocalAssignment>(storage);
+            auto* repEntry = reserve<Handler>(storage);
+            if (!repAssign || !repEntry) continue;
+            *repAssign = {assign->name, val};
+            *repEntry = {repAssign, h->type};
+            ptrs[i] = repEntry;
+        }
+        *copy = {origFocus->count, ptrs};
+        field<const HandlerSet*>(btn, itemFocus) = copy;
+    };
+
     // 5 clean centered buttons: Use, Switch, Create, Delete, Back
     constexpr float bx = -160.0f, bw = 320.0f, bh = 26.0f;
     // Row 0: Use selected profile (items[10]/[11])
     placeItem(items[textPanelFirstButton], {bx, -75.0f, bw, bh, 2, 2});
     placeItem(items[textPanelFirstLabel], {bx, -75.0f, bw, bh, 2, 2});
+    configureProfileBtn(items[textPanelFirstButton], 0u);
     field<U32>(items[textPanelFirstLabel], itemTextAlignment) = 9;
     field<float>(items[textPanelFirstLabel], 0xD4) = 0.32f;
 
     // Row 1: Switch profile (items[12]/[13])
     placeItem(items[textPanelSecondButton], {bx, -41.0f, bw, bh, 2, 2});
     placeItem(items[13], {bx, -41.0f, bw, bh, 2, 2});
+    configureProfileBtn(items[textPanelSecondButton], 1u);
     field<U32>(items[13], itemTextAlignment) = 9;
     field<float>(items[13], 0xD4) = 0.31f;
 
-    auto addRow = [&](U32& cnt, float y, const char* text, const HandlerSet* act, Token*& outTok) -> bool {
+    auto addRow = [&](U32& cnt, U32 rowIdx, float y, const char* text, const HandlerSet* act, Token*& outTok) -> bool {
         auto* btn = placeVisual(storage, menu, btnTpl, {bx, y, bw, bh, 2, 2});
         auto* lbl = placeVisual(storage, menu, lblTpl, {bx, y, bw, bh, 2, 2});
         if (!btn || !lbl) return false;
+        configureProfileBtn(btn, rowIdx);
         field<const HandlerSet*>(btn, itemAction) = act;
         field<U32>(lbl, itemTextAlignment) = 9;
         field<float>(lbl, 0xD4) = 0.31f;
@@ -1086,9 +1215,9 @@ Byte* buildProfileManager(MenuStorage& storage, const Byte* textSource,
     Token* createTok = nullptr;
     Token* deleteTok = nullptr;
     Token* backTok = nullptr;
-    if (!addRow(count, -7.0f, "CREAR NUEVO PERFIL", actNew, createTok)) return nullptr;
-    if (!addRow(count, 27.0f, "ELIMINAR PERFIL SELECCIONADO", actDel, deleteTok)) return nullptr;
-    if (!addRow(count, 69.0f, "VOLVER AL MENU PRINCIPAL", cancelAction, backTok)) return nullptr;
+    if (!addRow(count, 2u, -7.0f, "CREAR NUEVO PERFIL", actNew, createTok)) return nullptr;
+    if (!addRow(count, 3u, 27.0f, "ELIMINAR PERFIL SELECCIONADO", actDel, deleteTok)) return nullptr;
+    if (!addRow(count, 4u, 69.0f, "VOLVER AL MENU PRINCIPAL", cancelAction, backTok)) return nullptr;
 
     auto* hint = signInLabel(storage, menu, lblTpl, {-250, 114.0f, 500, 20, 2, 2},
                              "CADA PERFIL CONSERVA SU PROGRESO E HISTORIAL DE FORMA AISLADA", 0.25f);
@@ -1431,7 +1560,7 @@ NativeSaves findNativeSaves() {
                 (field<U32>(record, 0) & 0x10) ||
                 field<U32>(record, 28) != 0 || field<U32>(record, 32) != 0x2014) continue;
         ++result.accounts;
-        if (account && low == activeLow && high == activeHigh) result.activeOnDisk = true;
+        if (low == activeLow && high == activeHigh) result.activeOnDisk = true;
     } while (api<FindNext>(0x7E2190)(search, record));
     api<FindClose>(0x7E2320)(search);
     return result;
@@ -1647,16 +1776,24 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
         }
         storage.returningFromJoin = true;
     }
-    if (menu == storage.lobby) {
-        ++storage.lobbyOpens;
+    if (menu == storage.lobby || menu == storage.modes || menu == storage.survival ||
+            menu == storage.missions || menu == storage.survivalSetup || menu == storage.missionSetup) {
+        if (menu == storage.lobby) ++storage.lobbyOpens;
         storage.splitSessionActive = 1;
     }
-    if (textEquals(field<const char*>(menu, 4), "main_selection")) {
+    const char* mname = field<const char*>(menu, 4);
+    if (textEquals(mname, "main_selection") || textEquals(mname, "popmenu_specops_survival") ||
+            textEquals(mname, "popmenu_specops_mission") || textEquals(mname, "popup_modechoice_simple")) {
         storage.splitSessionActive = 0;
         storage.joinedPad = 0;
         syncActiveProfileMirror(storage);
     }
-    if (!textEquals(field<const char*>(menu, 4), "main_specops")) return;
+    if (!textEquals(mname, "main_specops")) return;
+
+    if (!storage.returningFromJoin) {
+        storage.splitSessionActive = 0;
+        storage.joinedPad = 0;
+    }
 
     ++storage.opens;
     syncActiveProfileMirror(storage);
@@ -1734,6 +1871,40 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
 
 extern "C" void poll_specops_join() {
     auto& storage = *reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
+    const auto* context = reinterpret_cast<const Byte*>(contextAddress);
+    const U32 count = field<U32>(context, menuStackCount);
+
+    bool inSpecOps = false, showingProfile = false, joining = false, inRoom = false;
+    if (count > 0 && count <= 16) {
+        for (U32 i = 0; i < count; ++i) {
+            const auto* active = field<const Byte*>(context, menuStack + i * sizeof(Byte*));
+            if (active == storage.activeMenu) inSpecOps = true;
+            if (active == storage.profile) showingProfile = true;
+            if (active == storage.join) joining = true;
+            if (active == storage.lobby || active == storage.modes || active == storage.survival ||
+                    active == storage.missions || active == storage.survivalSetup || active == storage.missionSetup) {
+                inRoom = true;
+            }
+        }
+    }
+
+#ifdef GUEST_INPUT_ADDRESS
+    // Run unified native Xbox & PlayStation P1 controller polling across EVERY UI menu from boot!
+    U32 unifiedMask = 0u;
+    const bool anyUiOpen = (count > 0 && count <= 16) ||
+                           ((*reinterpret_cast<const U32*>(P1_KEYCATCHERS_ADDRESS) & 0x10u) != 0u);
+    if (anyUiOpen) {
+        using UnifiedInputFn = U32 (__cdecl *)(void*, void*, void*, void*, U32, U32, U32, void*);
+        U32 navFlags = 0xA0000000u | 2u; // menu-wide controller mode + uiOpen
+        if (joining && !inRoom) navFlags |= 1u;
+        if (storage.splitSessionActive) navFlags |= 8u;
+        unifiedMask = reinterpret_cast<UnifiedInputFn>(GUEST_INPUT_ADDRESS)(
+            nullptr, nullptr, nullptr,
+            reinterpret_cast<void*>(GUEST_INPUT_STATE_ADDRESS),
+            storage.joinedPad, 16u, navFlags, nullptr);
+    }
+#endif
+
     if (storage.status != 4) return;
 
     // Periodically mirror native .stat updates to the active profile safely (every 2s)
@@ -1744,22 +1915,9 @@ extern "C" void poll_specops_join() {
         syncActiveProfileMirror(storage);
     }
 
-    const auto* context = reinterpret_cast<const Byte*>(contextAddress);
-    const U32 count = field<U32>(context, menuStackCount);
     if (!count || count > 16) {
         storage.profilePending = false;
         return;
-    }
-    bool inSpecOps = false, showingProfile = false, joining = false, inRoom = false;
-    for (U32 i = 0; i < count; ++i) {
-        const auto* active = field<const Byte*>(context, menuStack + i * sizeof(Byte*));
-        if (active == storage.activeMenu) inSpecOps = true;
-        if (active == storage.profile) showingProfile = true;
-        if (active == storage.join) joining = true;
-        if (active == storage.lobby || active == storage.modes || active == storage.survival ||
-                active == storage.missions || active == storage.survivalSetup || active == storage.missionSetup) {
-            inRoom = true;
-        }
     }
     if (storage.profilePending) {
         if (!inSpecOps || showingProfile) {
@@ -1783,16 +1941,19 @@ extern "C" void poll_specops_join() {
         loadInputApis(storage);
         storage.xinputChecked = 1;
     }
+#ifdef GUEST_INPUT_ADDRESS
+    const U32 connected = unifiedMask & 0xFFu;
+    const U32 pressed = (unifiedMask >> 8) & 0xFFu;
+    const U32 backPressed = (unifiedMask >> 16) & 0xFFu;
+#else
     U32 connected = 0, pressed = 0, backPressed = 0;
-    // Bits 0..3: XInput (Xbox 360 / One / Series X|S)
     for (U32 i = 0; storage.getPadState && i < 4u; ++i) {
         PadState pad;
         if (storage.getPadState(i, &pad) != 0) continue;
         connected |= 1u << i;
-        if (pad.buttons & 0x1010u) pressed |= 1u << i;     // A or START
-        if (pad.buttons & 0x2000u) backPressed |= 1u << i; // B
+        if (pad.buttons & 0x1010u) pressed |= 1u << i;
+        if (pad.buttons & 0x2000u) backPressed |= 1u << i;
     }
-    // Bits 4..7: PlayStation (DS3 / DS4 / DualSense PS5) & DirectInput via winmm
     for (U32 j = 0; storage.joyGetPosEx && j < 4u; ++j) {
         if (storage.getPadState && (storage.joyIsXInputMask & (1u << j))) continue;
         JoyInfoEx ji{};
@@ -1802,11 +1963,12 @@ extern "C" void poll_specops_join() {
         const U32 bit = 4u + j;
         connected |= 1u << bit;
         const bool isSony = (storage.joyIsSonyMask & (1u << j)) != 0;
-        const U32 confirmMask = isSony ? ((1u << 1) | (1u << 9)) : ((1u << 0) | (1u << 9)); // Cross/Options or Btn1/Start
-        const U32 cancelMask = isSony ? (1u << 2) : (1u << 1);                              // Circle or Btn2
+        const U32 confirmMask = isSony ? ((1u << 1) | (1u << 9)) : ((1u << 0) | (1u << 9));
+        const U32 cancelMask = isSony ? (1u << 2) : (1u << 1);
         if (ji.dwButtons & confirmMask) pressed |= 1u << bit;
         if (ji.dwButtons & cancelMask) backPressed |= 1u << bit;
     }
+#endif
 
     const bool focused = menuHasFocus(storage);
     const bool tabDown = focused && storage.getKeyState && (storage.getKeyState(0x09) < 0);
