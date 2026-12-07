@@ -126,7 +126,7 @@ def lifecycle_key(snapshot):
 
 def observe_views(read, base, resolve_split_views=False, composite_views=False, specops_menu=False):
     data = base + RENDER_PROBE_DATA_OFFSET
-    trace_size = 648 if composite_views else 108 if resolve_split_views else 36
+    trace_size = 788 if composite_views else 108 if resolve_split_views else 36
     before = read(data, trace_size)
     views = []
     for slot in range(2):
@@ -186,7 +186,7 @@ def observe_views(read, base, resolve_split_views=False, composite_views=False, 
                 "third_person": third_p,
             })
         result["vm_diag"] = vm_slots
-        reloc_mask, reloc_count, reloc_slot, reloc_x, reloc_y, reloc_z = struct.unpack_from("<3I3f", before, 624)
+        reloc_mask, reloc_count, reloc_slot, reloc_x, reloc_y, reloc_z = struct.unpack_from("<3I3f", before, 688)
         p2_ent_flags = struct.unpack("<I", read(0x9AC1A4 + 0x17C, 4))[0]
         p2_client_dobj = struct.unpack("<H", read(0x17BBEC0 + 2, 2))[0]
         p2_takedamage = read(0x1197D48 + 0x125, 1)[0]
@@ -282,7 +282,7 @@ def observe_specops_menu(read, base):
         "xinput_polls": polls,
         "connected_xinput_slots": [index for index in range(4) if connected & (1 << index)],
         "p2_xinput_slot": joined - 1 if 1 <= joined <= 4 else None,
-        "p2_input_mode": "keyboard" if joined == 5 else ("xinput" if 1 <= joined <= 4 else None),
+        "p2_input_mode": "keyboard" if joined == 5 else ("xinput" if 1 <= joined <= 4 else ("playstation_dinput" if 6 <= joined <= 9 else None)),
     }
 
 

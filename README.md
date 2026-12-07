@@ -30,7 +30,7 @@ Download **`MW3_Native_SplitScreen_Setup.exe`** from the [**Releases**](https://
 
 ---
 
-## Implemented Architecture & Fixes (`v0.1.0-prealpha`)
+## Implemented Architecture & Fixes (`v0.2.0-prealpha`)
 
 ### 1. Memory Relocation & Dual Local Clients (`build_input_test.py`)
 Stock `iw5sp.exe` allocates contiguous single-player structures where Player 2's computed offsets collide with unrelated engine dvars and console command nodes (`cl_noprint`, `cl_anglespeedkey`, `m_vehMouseSteerSensitivity`, `cl_shownet`, `coopNameFontSize`, `cg_fovMin`, and `aim_target_sentient_radius`). The patch appends a zero-initialized `.iw5in` data section and a self-contained `.iw5pr` x86 code section, cleanly separating all per-client state:
@@ -46,29 +46,33 @@ Stock `iw5sp.exe` allocates contiguous single-player structures where Player 2's
 | View perturbation state, counters & history | 21 | `0x02873000` | `0x02873348` |
 | Aim target sentient state | — | `0x02875000` | `0x02875E60` |
 
-### 2. Alternating GPU Split-Screen Compositor (`split_view_present.cpp`)
-- Alternates native single-view world frames between P1 and P2, preserving the stock Direct3D 9 renderer and swapping the full `0xAD54`-byte predicted player state before camera/visibility setup.
+### 2. Alternating GPU Split-Screen Compositor, Anti-SlowMotion & Performance (`split_view_present.cpp`)
+- Alternates native single-view world frames between P1 and P2, preserving the stock Direct3D 9 renderer with a **zero-copy fast path for P1** (`P1_FASTPATH_FLAG` skips 88 KB/frame of redundant `playerState_s` memory copies when P1 already owns prediction).
+- Auto-raises low `com_maxfps` caps (`1..119`) to **`120` FPS** during active split screen (delivering **60+ FPS per camera** and eliminating split-screen slow-motion) and removes the legacy 20 ms P2 command throttle for real-time firing and movement.
 - Composites top and bottom halves on the GPU with full **MSAA support** via an auxiliary resolved surface (`ViewCache::resolved`, `D3DTEXF_NONE`) and clean release on device reset/shutdown (`0x67A560`).
-- Keeps the PC 3D audio listener anchored to P1 (`0x42C8F7`) so shared audio does not jump between views every frame.
 
-### 3. Automatic Proportional FOV (`0x5748CD`, `.Lcalc_split_fov`)
+### 3. True Dual-Camera 3D Spatial Audio (`split_audio_hud.cpp`, `0x42C8F7`, `0x5381E0`, `0x4C72F0`, `0x47FD40`)
+- Maintains an isolated 60-byte `GUEST_LISTENER` for Camera 2 in `.iw5in` (leaving stock `g_snd.listeners[0]` and adjacent `g_snd` fields at `0x2816934` untouched).
+- Hooks `SND_GetListenerDistSq` (`0x5381E0`), `SND_3DUpdate` (`0x4C72F0`), and `SND_3DPan` (`0x47FD40`) so every 3D sound automatically selects whichever active camera is nearest and transforms coordinates into that camera's 3D orientation before calling Miles (`AIL_set_sample_3D_position`), eliminating audio cuts, delay, and phase desync.
+
+### 4. Automatic Proportional FOV (`0x5748CD`, `.Lcalc_split_fov`)
 - Hooks `CG_CalcFovTan` (`0x514EA0`) inside `CG_CalcFov` (`0x5748A0`) before `R_SetViewParmsForScene`, aim assist, crosshair spread, and 3D world-to-screen icons.
-- Applies an aspect-adaptive, zoom-invariant scale `s = min(1.50f, 2.75f * tanY / tanX)`, setting `tanHalfFovX' = tanHalfFovX * s` and `tanHalfFovY' = tanHalfFovY * (s * 0.5f)` for split views (`CAMERA_SCOPE` 1 or 2), preserving 1:1 geometry across 4:3, 16:10, 16:9, and 21:9 in hip-fire, ADS, and sniper zoom.
+- Applies an aspect-adaptive, zoom-invariant scale `s = min(1.32f, 2.35f * tanY / tanX)`, setting `tanHalfFovX' = tanHalfFovX * s` and `tanHalfFovY' = tanHalfFovY * (s * 0.5f)` for split views (`CAMERA_SCOPE` 1 or 2), preserving 1:1 geometry across 4:3, 16:10, 16:9, and 21:9 with crisp point-blank perspective.
 
-### 4. Player 2 Visibility, Combat, Damage & AI Targeting (`0x6528C7`, `0x515FBC`)
+### 5. Complete Solo Play Separation, P2 Visibility, Combat & AI (`0x6528C7`, `0x515FBC`)
+- **Total Solo Play Decoupling (`0x515FBC`):** `.Lg_init_local_coop` checks `splitSessionActive` (`MENU_DATA + 64`) and `Dvar_FindVar("solo_play")` (`0x62ABE0`). Solo Play, Campaign, and Online modes remain strictly `[0x9310F0] = 1` (100% stock single-player).
 - **Snapshot Transmission (`0x6528C7`):** Patches `SV_AddEntitiesToSnapshot` from `cmp eax, ebp; setl cl` (`3B C5 0F 9C C1`) to `test eax, eax; sete cl` (`85 C0 0F 94 C1`) so entities `1+` (P2 and future slots) are transmitted in Client 0's snapshots, enabling `CG_Player`, `cg_entities[1].nextValid`, `clientObjMap[1]`, third-person rendering, and live first-person viewmodel state.
 - **Valid Player Rig:** Retains the stock player-rigged XModel (`mp_body_delta_elite_assault_bb`) for P2 instead of incompatible campaign AI torso meshes.
-- **Local Co-op Session Enforcement (`0x515FBC`):** `.Lg_init_local_coop` sets `[0x9310F0] = 2`, resets spawn state, and enforces `solo_play = 0` and `ui_online_coop = 0` via `Dvar_SetBoolByName` (`0x44D700`) before Survival scripts execute.
 
-### 5. Scalable Spawn Separation (`split_spawn_select.cpp`, `0x43C192`, `0x52EFA0`)
-- Hooks `ClientSpawn` (`0x43C192`) and `ClientEndFrame` (`0x52EFA0`) via `handle_split_spawn`.
-- Relocates any secondary player (`slot >= 1`) that spawns within `220` units of earlier players, validating candidate map positions with `G_TraceCapsule` (`0x484370`), floor-normal checks (`normal[2] >= 0.72`), and lateral clearance before updating origin, angles, sentient coordinates, and `SV_LinkEntity`.
+### 6. Scalable Spawn Separation (`split_spawn_select.cpp`, `0x43C192`, `0x52EFA0`)
+- Hooks `ClientSpawn` (`0x43C192`) and `ClientEndFrame` (`0x52EFA0`) via `handle_split_spawn`, relocating secondary players (`slot >= 1`) that spawn within `220` units of earlier players using `G_TraceCapsule` (`0x484370`).
 
-### 6. Per-Player `cg_t` Isolation, Centered Crosshair & Single UI Cursor
-- **Expanded `cg_t` Swap (`GUEST_VIEW_STATE_BYTES = 0x600`):** `.Lswap_guest_view` swaps `268` dwords (`0x430` bytes) across 14 camera/HUD/viewmodel/damage-indicator ranges (`0x98F8E0..0x9A1D64`, including `viewModelPose[0..1]`, `cg.viewDamage[8]`, and ADS/FOV state).
-- **1:1 HUD & Centered Reticle (`.Lscale_scrplace_struct`):** Halves `scaleVirtualToReal.x`, shifts `subScreenLeft` by `new_sx * 320.0f`, and doubles `scaleRealToVirtual.x` (`[esi + 0x10]`) to preserve `sx * srvx == 1.0`.
-- **Single Menu Cursor (`.Lis_ui_active`):** Checks both `KEYCATCH_UI` (`0x10`) and `uiContext.openMenuCount` (`[0x1C00ED4] > 0`) to suspend split composition while menus/pause screens are active, preventing duplicated menus or cursors.
-- **Native Spec Ops Menu & Keyboard Join (`specops_menu_probe.cpp`):** Adds the Split Screen entry into `main_specops`, supports both XInput pads and keyboard-only join via `Tab`, and handles both English and Spanish menu labels.
+### 7. Universal Aspect-Ratio 2D HUD, Decoupled Inputs, Native Xbox/PlayStation Controllers & Profile Manager
+- **Universal 2D HUD (`split_audio_hud.cpp`):** Recomputes all `ScreenPlacement` fields (`scaleVirtualToReal`, `scaleRealToVirtual`, `subScreenLeft`, `realViewableMin/Max`, `virtualViewableMin/Max`) for **every aspect ratio** (`4:3`, `5:4`, `16:10`, `16:9`, `21:9`, `32:9`, arbitrary windows) with exact `sx = 0.5 * sy` 1:1 physical pixels, edge-docked safe areas (zero floating elements), and a `1.22x` readability boost.
+- **Full Native Xbox & PlayStation Controller Engine (`split_guest_input.cpp`):** Unified **XInput** (Xbox 360 / One / Series X|S) + **DirectInput / Sony HID (`winmm.dll`, VID `0x054C`)** (DualShock 3 / DualShock 4 / DualSense PS5) support with automatic XInput deduplication, non-linear look curve, ADS sensitivity dampening, full UI menu navigation, and independent P1 + P2 controller assignment.
+- **Total P2 Keyboard Isolation (`0x401D55`, `0x401D8C`):** Swallows P2's dedicated keys (Arrows, Numpad, Right Ctrl/Shift) in `MainWndProc` during live split screen so P2 never affects P1.
+- **Special Ops Profile Manager (`specops_menu_probe.cpp`):** Opens immediately upon clicking Special Ops with **Select**, **Switch**, **Create**, and **Delete** (2-step confirmed) profile management, checksummed atomic persistence (`players2\mw3ss_profiles\profiles.dat`), and isolated per-profile `.stat` save mirroring.
+- **Expanded `cg_t` Swap & Single UI Cursor:** Swaps `268` dwords (`0x430` bytes) across 14 per-player `cg_t` ranges and suspends split composition whenever `KEYCATCH_UI` or `uiContext.openMenuCount > 0`.
 
 ---
 
@@ -80,8 +84,8 @@ All patch offsets are validated against the fixed-base (`0x400000`) x86 PE32 bui
 | --- | --- | --- |
 | Stock `iw5sp.exe` | PE32 x86 (`0x400000`) | `91948eeeab3338f8855f8d03d26f9f0e934cbcd7f21d26b80211ed4c7d650397` |
 | Stock `iw5mp.exe` | PE32 x86 (`0x400000`) | `741ea53ee4d2693f006383f23eeecbfc316447df16d713bc15921b0a1cb9f067` |
-| Patched `iw5sp.exe` (manual) | PE32 x86 (`0x400000`) | `4c4b2f9c1c260eb1b5ae11c5f3ae0d612e435bbb0131eedf67aea2ab4e7d3e9d` |
-| `MW3_Native_SplitScreen_Setup.exe` | PE32 x86 (Subsys `5.01`, XP–11) | `30908f690d5870acce4d02642cbf4383322af7edb9d2f446cc1df35300993d55` |
+| Patched `iw5sp.exe` (manual) | PE32 x86 (`0x400000`) | `ccfc22893dcd0245954d6f03fe1627014f629f8f07bf41908f904498e6d958fe` |
+| `MW3_Native_SplitScreen_Setup.exe` | PE32 x86 (Subsys `5.01`, XP–11) | `2eac207e926213c73a4ed3d7dafc119aac8ddb24c3d0589fe657814bb37ec853` |
 
 ---
 

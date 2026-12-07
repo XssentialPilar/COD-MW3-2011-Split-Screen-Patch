@@ -1,0 +1,205 @@
+// Dual-camera 3D spatial audio & universal aspect-ratio 2D HUD module for IW5SP.
+// Freestanding x86 component (zero CRT dependencies, zero relocations).
+
+using U32 = unsigned int;
+using U8 = unsigned char;
+
+// Matches IW5SP g_snd.listeners[0] layout at 0x28168f8 (0x3C = 60 bytes)
+struct SoundListener {
+    float origin[3];    // +0x00
+    float axis[9];      // +0x0c (3x3 row-major)
+    float velocityLen;  // +0x30
+    int clientNum;      // +0x34
+    U8 active;          // +0x38
+    U8 pad[3];          // +0x39
+};
+static_assert(sizeof(SoundListener) == 0x3C);
+
+// Matches IW5SP ScreenPlacement layout at 0xb4dc90 / 0xb4dd70 (0x70 = 112 bytes)
+struct ScreenPlacement {
+    float scaleVirtualToReal[2];   // +0x00
+    float scaleVirtualToFull[2];   // +0x08
+    float scaleRealToVirtual[2];   // +0x10
+    float realViewportBase[2];     // +0x18
+    float realViewportSize[2];     // +0x20
+    float realViewableMin[2];      // +0x28
+    float realViewableMax[2];      // +0x30
+    float virtualViewableMin[2];   // +0x38
+    float virtualViewableMax[2];   // +0x40
+    float realTweakableMin[2];     // +0x48
+    float realTweakableMax[2];     // +0x50
+    float virtualTweakableMin[2];  // +0x58
+    float virtualTweakableMax[2];  // +0x60
+    float subScreenLeft;           // +0x68
+    float subScreenTop;            // +0x6c
+};
+static_assert(sizeof(ScreenPlacement) == 0x70);
+
+namespace {
+
+constexpr U32 STOCK_LISTENER_ADDR = 0x28168F8u;
+constexpr U32 STOCK_MILES_SAMPLES_ADDR = 0x1CD5BFCu;
+constexpr U32 STOCK_MATRIX_TRANSPOSE_VEC = 0x442D30u;
+constexpr U32 STOCK_AIL_SET_3D_POS = 0x6D0DB8u;
+constexpr U32 STOCK_AIL_SAMPLE_HANDLE = 0x6D0DBEu;
+
+float distSq3(const float a[3], const float b[3]) {
+    const float dx = a[0] - b[0];
+    const float dy = a[1] - b[1];
+    const float dz = a[2] - b[2];
+    return dx * dx + dy * dy + dz * dz;
+}
+
+const SoundListener* chooseNearestListener(const float origin[3], const SoundListener* guest) {
+    const auto* primary = reinterpret_cast<const SoundListener*>(STOCK_LISTENER_ADDR);
+    if (!guest || !guest->active) return primary;
+    if (!primary->active) return guest;
+    const float d0 = distSq3(origin, primary->origin);
+    const float d1 = distSq3(origin, guest->origin);
+    return (d1 < d0) ? guest : primary;
+}
+
+void updateGuestListener(SoundListener* guest, const float* viewOrg, const float* viewAxis) {
+    if (!guest || !viewOrg || !viewAxis) return;
+    for (int i = 0; i < 3; ++i) guest->origin[i] = viewOrg[i];
+    for (int i = 0; i < 9; ++i) guest->axis[i] = viewAxis[i];
+    guest->velocityLen = 0.0f;
+    guest->clientNum = 1;
+    guest->active = 1u;
+}
+
+float nearestListenerDistSq(const float* origin, const SoundListener* guest) {
+    const auto* primary = reinterpret_cast<const SoundListener*>(STOCK_LISTENER_ADDR);
+    float best = 3.402823466e+38f;
+    if (primary->active) {
+        best = distSq3(origin, primary->origin);
+    }
+    if (guest && guest->active) {
+        const float d1 = distSq3(origin, guest->origin);
+        if (d1 < best) best = d1;
+    }
+    return best;
+}
+
+void updateMiles3DPosition(U32 channelIdx, const float* soundOrigin, const SoundListener* guest, bool viaHandle) {
+    const SoundListener* listener = chooseNearestListener(soundOrigin, guest);
+    float delta[3] = {
+        soundOrigin[0] - listener->origin[0],
+        soundOrigin[1] - listener->origin[1],
+        soundOrigin[2] - listener->origin[2]
+    };
+    float local[3] = {0.0f, 0.0f, 0.0f};
+    using MatrixXform = void (__cdecl *)(const float*, const float*, float*);
+    reinterpret_cast<MatrixXform>(STOCK_MATRIX_TRANSPOSE_VEC)(delta, listener->axis, local);
+
+    const auto* samples = reinterpret_cast<void* const*>(STOCK_MILES_SAMPLES_ADDR);
+    void* sample = samples[channelIdx];
+    if (!sample) return;
+    if (viaHandle) {
+        using Get3D = void* (__attribute__((stdcall)) *)(void*);
+        sample = reinterpret_cast<Get3D>(STOCK_AIL_SAMPLE_HANDLE)(sample);
+        if (!sample) return;
+    }
+    // Miles 3D coordinates match stock IW5SP (0x4c7346 / 0x47fda6): (-local[1], local[0], local[2])
+    using Set3DPos = void (__attribute__((stdcall)) *)(void*, float, float, float);
+    reinterpret_cast<Set3DPos>(STOCK_AIL_SET_3D_POS)(sample, -local[1], local[0], local[2]);
+}
+
+// Universal aspect-ratio 2D HUD adapter for 2:1 horizontal split-screen:
+// Guarantees exact 1:1 physical square aspect ratio across ANY monitor/window ratio
+// (4:3, 5:4, 16:10, 16:9, 21:9, 32:9, custom windows), anchors edge/corner HUD elements
+// cleanly to screen boundaries (zero floating widgets), and boosts readability scale by ~22%.
+void applyUniversalSplitHud(ScreenPlacement* sp) {
+    if (!sp) return;
+    const float realW = sp->realViewportSize[0];
+    const float realH = sp->realViewportSize[1];
+    if (realW < 64.0f || realH < 64.0f) return;
+
+    // Base vertical virtual-to-real scale for full render-target height H
+    const float baseSy = realH / 480.0f;
+    // Target crisp 1.22x readability boost (so split half isn't tiny 50% text),
+    // automatically clamped on narrow 4:3 / 5:4 / 1:1 screens so 640 virtual units never overflow width.
+    float boost = 1.22f;
+    const float maxBoostForWidth = (realW * 0.94f) / (320.0f * baseSy);
+    if (maxBoostForWidth < boost) boost = maxBoostForWidth;
+    if (boost < 0.50f) boost = 0.50f;
+
+    const float sy = baseSy * boost;
+    // Exact 1:1 physical squareness after 2:1 vertical squash: sx = 0.5 * sy
+    const float sx = 0.5f * sy;
+
+    sp->scaleVirtualToReal[0] = sx;
+    sp->scaleVirtualToReal[1] = sy;
+    sp->scaleRealToVirtual[0] = 1.0f / sx;
+    sp->scaleRealToVirtual[1] = 1.0f / sy;
+
+    // Keep full-screen overlays (vignettes / blood flash) spanning the full render target
+    sp->scaleVirtualToFull[0] = realW / 640.0f;
+    sp->scaleVirtualToFull[1] = realH / 480.0f;
+
+    // Center the 640-wide virtual sub-screen cleanly on ANY aspect ratio
+    const float virtualW = 640.0f * sx;
+    sp->subScreenLeft = (realW - virtualW) * 0.5f;
+    sp->subScreenTop = 0.0f;
+
+    // Anchor viewable & tweakable safe areas tightly to real screen edges (2% margin)
+    // so minimap, ammo, money, wave indicator, and prompts dock cleanly on ANY aspect ratio!
+    const float marginX = realW * 0.018f;
+    const float marginY = realH * 0.025f;
+    const float rMinX = marginX;
+    const float rMinY = marginY;
+    const float rMaxX = realW - marginX;
+    const float rMaxY = realH - marginY;
+
+    sp->realViewableMin[0] = rMinX;
+    sp->realViewableMin[1] = rMinY;
+    sp->realViewableMax[0] = rMaxX;
+    sp->realViewableMax[1] = rMaxY;
+    sp->realTweakableMin[0] = rMinX;
+    sp->realTweakableMin[1] = rMinY;
+    sp->realTweakableMax[0] = rMaxX;
+    sp->realTweakableMax[1] = rMaxY;
+
+    const float vMinX = rMinX * sp->scaleRealToVirtual[0];
+    const float vMinY = rMinY * sp->scaleRealToVirtual[1];
+    const float vMaxX = rMaxX * sp->scaleRealToVirtual[0];
+    const float vMaxY = rMaxY * sp->scaleRealToVirtual[1];
+
+    sp->virtualViewableMin[0] = vMinX;
+    sp->virtualViewableMin[1] = vMinY;
+    sp->virtualViewableMax[0] = vMaxX;
+    sp->virtualViewableMax[1] = vMaxY;
+    sp->virtualTweakableMin[0] = vMinX;
+    sp->virtualTweakableMin[1] = vMinY;
+    sp->virtualTweakableMax[0] = vMaxX;
+    sp->virtualTweakableMax[1] = vMaxY;
+}
+
+} // namespace
+
+// Mode dispatcher:
+//   mode 0: updateGuestListener(guest=arg0, viewOrg=arg1, viewAxis=arg2)
+//   mode 1: nearestListenerDistSq(origin=arg0, guest=arg1) -> writes float to *reinterpret_cast<float*>(arg2)
+//   mode 2: updateMiles3DPosition(channelIdx=arg0, soundOrigin=arg1, guest=arg2, viaHandle=false)  [0x4c72f0]
+//   mode 3: updateMiles3DPosition(channelIdx=arg0, soundOrigin=arg1, guest=arg2, viaHandle=true)   [0x47fd40]
+//   mode 4: applyUniversalSplitHud(sp=arg0)
+extern "C" __attribute__((section(".entry")))
+void handle_audio_hud(U32 mode, U32 arg0, U32 arg1, U32 arg2) {
+    if (mode == 0u) {
+        updateGuestListener(reinterpret_cast<SoundListener*>(arg0),
+                            reinterpret_cast<const float*>(arg1),
+                            reinterpret_cast<const float*>(arg2));
+    } else if (mode == 1u) {
+        const float d = nearestListenerDistSq(reinterpret_cast<const float*>(arg0),
+                                              reinterpret_cast<const SoundListener*>(arg1));
+        *reinterpret_cast<float*>(arg2) = d;
+    } else if (mode == 2u) {
+        updateMiles3DPosition(arg0, reinterpret_cast<const float*>(arg1),
+                              reinterpret_cast<const SoundListener*>(arg2), false);
+    } else if (mode == 3u) {
+        updateMiles3DPosition(arg0, reinterpret_cast<const float*>(arg1),
+                              reinterpret_cast<const SoundListener*>(arg2), true);
+    } else if (mode == 4u) {
+        applyUniversalSplitHud(reinterpret_cast<ScreenPlacement*>(arg0));
+    }
+}

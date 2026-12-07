@@ -6,6 +6,10 @@
     call .Lorigin + (0x57E5B0 - PROBE_BASE)
     pushfd
     pushad
+#if COMPOSITE_VIEWS
+    # Overlay native Xbox / PlayStation controller input onto P1 (Menus, Solo, Campaign & Split Screen).
+    call .Lframe_primary_gamepad
+#endif
 
     # Keep commands for the second local client in its own queue.
     cmp byte ptr [0xA98AAC], 0
@@ -60,7 +64,7 @@
 #endif
     cmp edx, dword ptr [0x1E06940]
     jbe .Ldone
-#if PULSE_AFTER_SPAWN
+#if PULSE_AFTER_SPAWN && !COMPOSITE_VIEWS
     sub edx, dword ptr [0x1E06940]
     cmp edx, 20
     jb .Ldone
@@ -148,7 +152,9 @@
     .equ VM_DIAG_P2, RENDER_PROBE_DATA + 516
     .equ PREDICTED_ENT_SAVE, RENDER_PROBE_DATA + 548
     .equ GUEST_INPUT_STATE, RENDER_PROBE_DATA + 560
-    .equ SPAWN_STATE, RENDER_PROBE_DATA + 624
+    .equ SPAWN_STATE, RENDER_PROBE_DATA + 688
+    .equ GUEST_LISTENER, RENDER_PROBE_DATA + 720
+    .equ P1_FASTPATH_FLAG, RENDER_PROBE_DATA + 784
     .equ GUEST_SNAPSHOT, CAMERA_STATE_SAVE + NATIVE_PLAYER_STATE_BYTES
     .equ GUEST_VIEW, GUEST_SNAPSHOT + NATIVE_PLAYER_STATE_BYTES
     .equ GUEST_SNAPSHOT_READY, GUEST_VIEW + 0x5f0
@@ -826,12 +832,15 @@
     mov dword ptr [0x98f8dc], eax
     mov eax, dword ptr [SAVED_SCENE_OWNER]
     mov dword ptr [SCENE_OWNER], eax
+    cmp dword ptr [P1_FASTPATH_FLAG], 0
+    jne .Lframe_done
     mov esi, CAMERA_STATE_SAVE
     mov edi, PREDICTED_STATE
     mov ecx, NATIVE_PLAYER_STATE_BYTES / 4
     cld
     rep movsd
 .Lframe_done:
+    mov dword ptr [P1_FASTPATH_FLAG], 0
     popad
     popfd
     ret
@@ -884,25 +893,45 @@
     cmp dword ptr [GUEST_SNAPSHOT + PLAYER_NUMBER], 1
     jne .Lcamera_selected
 
+    # Prevent alternating split-screen slow-motion: raise low com_maxfps cap (1..119) to 120.
+    mov eax, dword ptr [0x176b540]
+    test eax, eax
+    jz .Lfps_ok
+    mov ecx, dword ptr [eax + 0xc]
+    test ecx, ecx
+    jle .Lfps_ok
+    cmp ecx, 120
+    jae .Lfps_ok
+    mov dword ptr [eax + 0xc], 120
+.Lfps_ok:
     mov eax, dword ptr [RENDER_PROBE_DATA]
     xor ebx, ebx
     cmp eax, dword ptr [RENDER_PROBE_DATA + 8]
     seta bl
     mov eax, dword ptr [PREDICTED_STATE + PLAYER_NUMBER]
     mov dword ptr [PREVIOUS_PREDICTED_OWNER], eax
+    mov dword ptr [P1_FASTPATH_FLAG], 0
+    test ebx, ebx
+    jnz .Lsave_and_swap_guest
+    # Zero-copy fast path for P1 when PREDICTED_STATE already belongs to P1 (saves 88 KB/frame!).
+    cmp dword ptr [PREVIOUS_PREDICTED_OWNER], 0
+    jne .Lsave_and_install_p1
+    mov dword ptr [P1_FASTPATH_FLAG], 1
+    jmp .Linstall_scene_owner
+.Lsave_and_install_p1:
     mov esi, PREDICTED_STATE
     mov edi, CAMERA_STATE_SAVE
     mov ecx, NATIVE_PLAYER_STATE_BYTES / 4
     cld
     rep movsd
-    test ebx, ebx
-    jnz .Linstall_guest_view
-    # Keep stock prediction if it belongs to P1.
-    cmp dword ptr [PREVIOUS_PREDICTED_OWNER], 0
-    je .Linstall_scene_owner
     mov esi, SERVER_STATE_P1
     jmp .Linstall_camera_state
-.Linstall_guest_view:
+.Lsave_and_swap_guest:
+    mov esi, PREDICTED_STATE
+    mov edi, CAMERA_STATE_SAVE
+    mov ecx, NATIVE_PLAYER_STATE_BYTES / 4
+    cld
+    rep movsd
     call .Lswap_guest_view
     mov esi, GUEST_SNAPSHOT
     mov eax, dword ptr [esi]
@@ -952,16 +981,27 @@
 
     .org CAMERA_LISTENER_ENTRY, 0xcc
 .Lupdate_sound_listener:
-    # The PC mixer uses one active 3D listener. Keep it attached to J1
-    # while the second camera builds its own graphics frame.
+    # Dual-camera 3D spatial audio: Camera 1 updates stock listener[0];
+    # Camera 2 updates isolated GUEST_LISTENER so both cameras hear 3D audio cleanly.
     cmp dword ptr [CAMERA_SCOPE], 2
-    je .Lkeep_primary_listener
+    je .Lupdate_guest_listener
     cmp dword ptr [CAMERA_SCOPE], 1
-    jne .Lnative_listener
+    jne .Lclear_guest_listener
     inc dword ptr [PRIMARY_LISTENER_UPDATES]
-.Lnative_listener:
     jmp .Lorigin + (0x4a1830 - PROBE_BASE)
-.Lkeep_primary_listener:
+.Lclear_guest_listener:
+    mov byte ptr [GUEST_LISTENER + 0x38], 0
+    jmp .Lorigin + (0x4a1830 - PROBE_BASE)
+.Lupdate_guest_listener:
+    pushad
+    push dword ptr [esp + 48]            # viewaxis (arg4 = 0x98f96c)
+    push dword ptr [esp + 48]            # vieworg  (arg3 = 0x98f960)
+    push GUEST_LISTENER
+    push 0                               # mode 0: updateGuestListener
+    mov eax, AUDIO_HUD_ADDRESS
+    call eax
+    add esp, 16
+    popad
     inc dword ptr [GUEST_LISTENER_SKIPS]
     ret
 
@@ -1353,18 +1393,56 @@
     ret
 
 .Lscale_scrplace_struct:
-    push 0x3f000000              # 0.5f
-    fld dword ptr [esi]
-    fmul dword ptr [esp]
-    fst dword ptr [esi]          # scaleVirtualToReal.x *= 0.5f
-    mov dword ptr [esp], 0x43a00000  # 320.0f
-    fmul dword ptr [esp]
-    fadd dword ptr [esi + 0x68]
-    fstp dword ptr [esi + 0x68]  # subScreenLeft += new_sx * 320.0f
-    fld dword ptr [esi + 0x10]
-    fadd st(0), st(0)
-    fstp dword ptr [esi + 0x10]  # scaleRealToVirtual.x *= 2.0f (preserve sx * srvx == 1.0)
-    add esp, 4
+    pushad
+    push 0
+    push 0
+    push esi
+    push 4                               # mode 4: applyUniversalSplitHud
+    mov eax, AUDIO_HUD_ADDRESS
+    call eax
+    add esp, 16
+    popad
+    ret
+
+.Lframe_primary_gamepad:
+    # Overlay native Xbox & PlayStation controller input onto P1 in Menus, Solo, Campaign, and Split Screen.
+    mov edi, P2_CLIENT - 0xBE5C          # P1_CLIENT
+    xor ecx, ecx
+    mov eax, dword ptr [edi + 0x1070]
+    test eax, eax
+    jz .Lp1_no_cmd
+    and eax, 63
+    shl eax, 6
+    lea esi, [edi + eax + 0x70]          # Latest P1 command just published by 0x57E5B0
+    mov ecx, dword ptr [0xa98acc]        # Engine frame input msec
+    jmp .Lp1_build_flags
+.Lp1_no_cmd:
+    xor esi, esi
+    mov ecx, 16
+.Lp1_build_flags:
+    call .Lis_ui_active
+    shl eax, 1                           # bit 1 = uiOpen
+    or eax, 0x80000000                   # bit 31 = P1 native gamepad mode
+    cmp dword ptr [0x9310f0], 2
+    jne .Lp1_call_pad
+    or eax, 8                            # bit 3 = splitActive (avoid stealing P2's pad)
+.Lp1_call_pad:
+    push SERVER_STATE_P1 + 0x234
+    push eax
+    push ecx
+#if MENU_DATA_ADDRESS
+    push dword ptr [MENU_DATA_ADDRESS + 40]
+#else
+    push 0
+#endif
+    push GUEST_INPUT_STATE
+    push SERVER_STATE_P1 + 0x60
+    lea eax, [edi + 0x58]
+    push eax
+    push esi
+    mov eax, GUEST_INPUT_ADDRESS
+    call eax
+    add esp, 32
     ret
 
 .Lrestore_hud_aspect:
@@ -1528,9 +1606,9 @@
 .Lfov_min_tan:
     .float 0.001
 .Lfov_cap_num:
-    .float 2.75
+    .float 2.35
 .Lfov_base_scale:
-    .float 1.50
+    .float 1.32
 .Lfov_half:
     .float 0.50
     .equ FOV_MIN_TAN, PROBE_BASE + .Lfov_min_tan - .Lorigin
@@ -1540,7 +1618,10 @@
 
     .org G_INIT_GAME_ENTRY, 0xcc
 .Lg_init_local_coop:
-    mov dword ptr [0x9310f0], 2
+    # Completely decouple Solo Play from Split Screen:
+    # Only admit 2 local players when online==0, map is so_survival_*, AND
+    # either user explicitly entered Split Screen (splitSessionActive!=0) OR solo_play==0.
+    mov dword ptr [0x9310f0], 1
     pushfd
     pushad
     xor eax, eax
@@ -1548,15 +1629,39 @@
     mov ecx, 6
     cld
     rep stosd
-    call .Llocal_survival_split
+    mov byte ptr [GUEST_LISTENER + 0x38], 0
+    cmp byte ptr [0xa98aac], 0
+    jne .Lg_init_done
+    mov eax, dword ptr [0x1e06e80]
     test eax, eax
     jz .Lg_init_done
+    mov eax, dword ptr [eax + 0xc]
+    test eax, eax
+    jz .Lg_init_done
+    cmp dword ptr [eax], 0x735f6f73       # "so_s"
+    jne .Lg_init_done
+    cmp dword ptr [eax + 4], 0x69767275   # "urvi"
+    jne .Lg_init_done
+    cmp dword ptr [eax + 8], 0x5f6c6176   # "val_"
+    jne .Lg_init_done
+#if MENU_DATA_ADDRESS
+    cmp dword ptr [MENU_DATA_ADDRESS + 64], 0
+    jne .Lg_init_enable_split
+#endif
+    mov edi, 0x857e4c                      # Dvar_FindVar("solo_play")
+    call .Lorigin + (0x62abe0 - PROBE_BASE)
+    test eax, eax
+    jz .Lg_init_done
+    cmp byte ptr [eax + 0xc], 0
+    jne .Lg_init_done                      # solo_play == 1 -> stay 100% single-player!
+.Lg_init_enable_split:
+    mov dword ptr [0x9310f0], 2
     push 0
-    push 0x857e4c                      # "solo_play"
+    push 0x857e4c                          # "solo_play"
     call .Lorigin + (0x44d700 - PROBE_BASE)
     add esp, 8
     push 0
-    push 0x833ba0                      # "ui_online_coop"
+    push 0x833ba0                          # "ui_online_coop"
     call .Lorigin + (0x44d700 - PROBE_BASE)
     add esp, 8
 .Lg_init_done:
@@ -1646,6 +1751,103 @@
 .Lui_is_active:
     mov eax, 1
     ret
+
+    .org KEY_FILTER_ENTRY, 0xcc
+.Lfilter_guest_keys:
+    # Hooked from MainWndProc MapKey calls (0x401d55 WM_KEYDOWN, 0x401d8c WM_KEYUP):
+    # edx = wParam (VK), eax = lParam. Swallow P2 dedicated keys during live split-screen!
+    push edx
+    push eax
+    call .Lis_ui_active
+    test eax, eax
+    jnz .Lkey_pass_through
+    call .Llocal_survival_split
+    test eax, eax
+    jz .Lkey_pass_through
+    cmp dword ptr [P2_CONNECTION_STATE], 6
+    jne .Lkey_pass_through
+    mov eax, dword ptr [esp]             # lParam
+    mov edx, dword ptr [esp + 4]         # VK
+    push 0
+    push 0xC0000000                      # flags: P2 keyboard filter mode
+    push 0
+#if MENU_DATA_ADDRESS
+    push dword ptr [MENU_DATA_ADDRESS + 40]
+#else
+    push 0
+#endif
+    push GUEST_INPUT_STATE
+    push 0
+    push eax                             # lParam
+    push edx                             # VK
+    mov eax, GUEST_INPUT_ADDRESS
+    call eax
+    add esp, 32
+    test eax, eax
+    jz .Lkey_pass_through
+    add esp, 8
+    xor eax, eax                         # Return al=0 -> MainWndProc ignores key for P1!
+    ret
+.Lkey_pass_through:
+    pop eax
+    pop edx
+    jmp .Lorigin + (0x62fd70 - PROBE_BASE)
+
+    .org SND_DIST_SQ_ENTRY, 0xcc
+.Lsnd_dist_sq:
+    cmp byte ptr [GUEST_LISTENER + 0x38], 0
+    je .Lsnd_dist_stock
+    sub esp, 4
+    mov eax, esp
+    push eax                             # out float*
+    push GUEST_LISTENER
+    push dword ptr [esp + 16]            # origin
+    push 1                               # mode 1: nearestListenerDistSq
+    mov eax, AUDIO_HUD_ADDRESS
+    call eax
+    add esp, 16
+    fld dword ptr [esp]
+    add esp, 4
+    ret
+.Lsnd_dist_stock:
+    sub esp, 0x14
+    cmp byte ptr [0x2816930], 0
+    jmp .Lorigin + (0x5381ea - PROBE_BASE)
+
+    .org SND_3D_UPDATE_ENTRY, 0xcc
+.Lsnd_3d_update:
+    cmp byte ptr [GUEST_LISTENER + 0x38], 0
+    je .Lsnd_3d_update_stock
+    push GUEST_LISTENER
+    push dword ptr [esp + 12]            # arg2: soundOrigin
+    push dword ptr [esp + 12]            # arg1: channelIdx
+    push 2                               # mode 2: updateMiles3DPosition(viaHandle=false)
+    mov eax, AUDIO_HUD_ADDRESS
+    call eax
+    add esp, 16
+    ret
+.Lsnd_3d_update_stock:
+    sub esp, 0x18
+    push esi
+    mov esi, dword ptr [esp + 0x24]
+    jmp .Lorigin + (0x4c72f8 - PROBE_BASE)
+
+    .org SND_3D_PAN_ENTRY, 0xcc
+.Lsnd_3d_pan:
+    cmp byte ptr [GUEST_LISTENER + 0x38], 0
+    je .Lsnd_3d_pan_stock
+    push GUEST_LISTENER
+    push dword ptr [esp + 16]            # arg3: soundOrigin
+    push dword ptr [esp + 12]            # arg1: channelIdx
+    push 3                               # mode 3: updateMiles3DPosition(viaHandle=true)
+    mov eax, AUDIO_HUD_ADDRESS
+    call eax
+    add esp, 16
+    ret
+.Lsnd_3d_pan_stock:
+    sub esp, 0x18
+    mov ecx, dword ptr [esp + 0x20]
+    jmp .Lorigin + (0x47fd47 - PROBE_BASE)
 
 #if CAPTURE_SPLIT_FRAMES
     .org 0x1df0, 0xcc

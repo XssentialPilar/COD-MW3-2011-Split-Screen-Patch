@@ -57,30 +57,39 @@ RENDER_PROBE_CAPTURE_ENTRY = 0x800
 RENDER_PROBE_FRAME_ENTRY = 0xA00
 CAMERA_SCOPE_ENTRY = 0xA40
 CAMERA_SELECT_ENTRY = 0xB00
-CAMERA_VIEWER_ENTRY = 0xCA0
-CAMERA_EFFECTS_ENTRY = 0xCE0
-CAMERA_LISTENER_ENTRY = 0xD20
-COMPOSITOR_SHUTDOWN_ENTRY = 0xD60
-SCRIPT_SPLIT_SCREEN_ENTRY = 0xDA0
+CAMERA_VIEWER_ENTRY = 0xCE0
+CAMERA_EFFECTS_ENTRY = 0xD20
+CAMERA_LISTENER_ENTRY = 0xD60
+COMPOSITOR_SHUTDOWN_ENTRY = 0xDC0
+SCRIPT_SPLIT_SCREEN_ENTRY = 0xE00
 SCRIPT_SPLIT_SCREEN_BUILTIN = 0x92C8B4
-SURVIVAL_PRECACHE_ENTRY = 0xE40
-SURVIVAL_BODY_ENTRY = 0xEC0
+SURVIVAL_PRECACHE_ENTRY = 0xE80
+SURVIVAL_BODY_ENTRY = 0xF00
 NATIVE_GAME_FRAME = 0x57F787
 NATIVE_CAMERA_STATE_LOAD = 0x42C49B
 NATIVE_SCENE_VIEWER = 0x424F69
 NATIVE_ACTOR_VIEWER = 0x4FB921
 NATIVE_SCENE_EFFECTS = 0x42C59E
 NATIVE_ENTITY_EXCLUDE = 0x424F49
-CAMERA_ENTITY_EXCLUDE_ENTRY = 0x1600
-CAMERA_FOV_ENTRY = 0x1680
-G_INIT_GAME_ENTRY = 0x1740
-CLIENT_SPAWN_POINT_ENTRY = 0x17D0
-CLIENT_END_FRAME_ENTRY = 0x1880
+CAMERA_ENTITY_EXCLUDE_ENTRY = 0x1640
+CAMERA_FOV_ENTRY = 0x16C0
+G_INIT_GAME_ENTRY = 0x1780
+CLIENT_SPAWN_POINT_ENTRY = 0x1860
+CLIENT_END_FRAME_ENTRY = 0x1910
+KEY_FILTER_ENTRY = 0x19C0
+SND_DIST_SQ_ENTRY = 0x1A70
+SND_3D_UPDATE_ENTRY = 0x1AD0
+SND_3D_PAN_ENTRY = 0x1B30
 NATIVE_SOUND_LISTENER = 0x42C8F7
 NATIVE_CALC_FOV_TAN = 0x5748CD
 NATIVE_SNAPSHOT_PLAYER_FILTER = 0x6528C7
 NATIVE_CLIENT_SPAWN_SELECT = 0x43C192
 NATIVE_CLIENT_END_FRAME = 0x52EFA0
+NATIVE_WM_KEYDOWN_MAPKEY = 0x401D55
+NATIVE_WM_KEYUP_MAPKEY = 0x401D8C
+NATIVE_SND_DIST_SQ = 0x5381E0
+NATIVE_SND_3D_UPDATE = 0x4C72F0
+NATIVE_SND_3D_PAN = 0x47FD40
 CAMERA_STATE_SAVE_OFFSET = 0x43000
 NATIVE_PLAYER_STATE_BYTES = 0xAD54
 GUEST_VIEW_STATE_BYTES = 0x600
@@ -229,7 +238,8 @@ def assemble_command_probe(code_address, p2_connection_state, p2_client, pulse_a
                            capture_split_frames=False, independent_input_probe=False, native_view_partition=False,
                            alternate_views=False, composite_views=False,
                            camera_save_offset=CAMERA_STATE_SAVE_OFFSET,
-                           guest_input_address=0, menu_data_address=0, spawn_select_address=0):
+                           guest_input_address=0, menu_data_address=0, spawn_select_address=0,
+                           audio_hud_address=0):
     source = Path(__file__).with_name("second_player_command_probe.S")
     with tempfile.NamedTemporaryFile(suffix=".obj", delete=False) as temporary:
         target = Path(temporary.name)
@@ -266,6 +276,10 @@ def assemble_command_probe(code_address, p2_connection_state, p2_client, pulse_a
             f"-DG_INIT_GAME_ENTRY={G_INIT_GAME_ENTRY:#x}",
             f"-DCLIENT_SPAWN_POINT_ENTRY={CLIENT_SPAWN_POINT_ENTRY:#x}",
             f"-DCLIENT_END_FRAME_ENTRY={CLIENT_END_FRAME_ENTRY:#x}",
+            f"-DKEY_FILTER_ENTRY={KEY_FILTER_ENTRY:#x}",
+            f"-DSND_DIST_SQ_ENTRY={SND_DIST_SQ_ENTRY:#x}",
+            f"-DSND_3D_UPDATE_ENTRY={SND_3D_UPDATE_ENTRY:#x}",
+            f"-DSND_3D_PAN_ENTRY={SND_3D_PAN_ENTRY:#x}",
             f"-DCOMPOSITOR_SHUTDOWN_ENTRY={COMPOSITOR_SHUTDOWN_ENTRY:#x}",
             f"-DSCRIPT_SPLIT_SCREEN_ENTRY={SCRIPT_SPLIT_SCREEN_ENTRY:#x}",
             f"-DSURVIVAL_PRECACHE_ENTRY={SURVIVAL_PRECACHE_ENTRY:#x}",
@@ -276,6 +290,7 @@ def assemble_command_probe(code_address, p2_connection_state, p2_client, pulse_a
             f"-DGUEST_INPUT_ADDRESS={guest_input_address:#x}",
             f"-DMENU_DATA_ADDRESS={menu_data_address:#x}",
             f"-DSPAWN_SELECT_ADDRESS={spawn_select_address:#x}",
+            f"-DAUDIO_HUD_ADDRESS={audio_hud_address:#x}",
             f"-DNATIVE_PLAYER_STATE_BYTES={NATIVE_PLAYER_STATE_BYTES:#x}",
             f"-DGUEST_VIEW_STATE_BYTES={GUEST_VIEW_STATE_BYTES:#x}",
             f"-DRENDER_PROBE_BUFFER_DELTA={RENDER_PROBE_BUFFER_OFFSET - RENDER_PROBE_DATA_OFFSET:#x}",
@@ -363,7 +378,7 @@ def assemble_menu_probe(code_address, data_address):
         subprocess.run(["ld.lld.exe", "-m", "elf_i386", "--oformat=binary", "-T", str(script),
                         str(entry), str(code), "-o", str(output)], check=True)
         result = output.read_bytes()
-    if len(result) < 32 or len(result) > 0x8000 or result[:2] != b"\x9c\x60":
+    if len(result) < 32 or len(result) > 0xC000 or result[:2] != b"\x9c\x60":
         raise ValueError("The native menu probe did not link at its verified entry")
     return result
 
@@ -606,6 +621,7 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
         code = b""
         guest_input_address = 0
         spawn_select_address = 0
+        audio_hud_address = 0
         if composite_views:
             compositor = assemble_native_component(code_va + SPLIT_COMPOSITOR_ENTRY,
                                                    "split_view_present.cpp", "compose_split_view")
@@ -617,6 +633,10 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
             spawn_select_address = code_va + spawn_select_offset
             spawn_select = assemble_native_component(spawn_select_address,
                                                      "split_spawn_select.cpp", "handle_split_spawn")
+            audio_hud_offset = align(spawn_select_offset + len(spawn_select), 16)
+            audio_hud_address = code_va + audio_hud_offset
+            audio_hud = assemble_native_component(audio_hud_address,
+                                                  "split_audio_hud.cpp", "handle_audio_hud")
         if second_command_probe:
             connection = new_input + CONNECTION_OFFSET + CONNECTION_STRIDE + 8
             client = new_input + CLIENT_OFFSET + CLIENT_STRIDE
@@ -625,7 +645,7 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                                           independent_input_probe, native_view_partition, alternate_views,
                                           composite_views, camera_save_offset, guest_input_address,
                                           new_input + MENU_DATA_OFFSET if specops_menu else 0,
-                                          spawn_select_address)
+                                          spawn_select_address, audio_hud_address)
         if composite_views:
             if len(code) > SPLIT_COMPOSITOR_ENTRY:
                 raise ValueError("The command probe overlaps the compositor")
@@ -635,6 +655,8 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
             code += guest_input
             code += b"\xCC" * (spawn_select_offset - len(code))
             code += spawn_select
+            code += b"\xCC" * (audio_hud_offset - len(code))
+            code += audio_hud
         if specops_menu:
             menu_offset = align(len(code), 16)
             menu_address = code_va + menu_offset
@@ -716,6 +738,8 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 (NATIVE_CALC_FOV_TAN, "E8 CE 05 FA FF", CAMERA_FOV_ENTRY),
                 (NATIVE_CLIENT_SPAWN_SELECT, "E8 39 A9 02 00", CLIENT_SPAWN_POINT_ENTRY),
                 (NATIVE_CLIENT_END_FRAME, "E8 7B CB F2 FF", CLIENT_END_FRAME_ENTRY),
+                (NATIVE_WM_KEYDOWN_MAPKEY, "E8 16 E0 22 00", KEY_FILTER_ENTRY),
+                (NATIVE_WM_KEYUP_MAPKEY, "E8 DF DF 22 00", KEY_FILTER_ENTRY),
                 (0x54C5FC, "E8 5F F3 01 00", PRIMARY_PREDICTION_ENTRY),
                 (0x4C3044, "E8 27 5E FF FF", PRIMARY_POST_PREDICTION_ENTRY),
             ):
@@ -727,6 +751,19 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 opcode = b"\xE8" if original_instruction[0] == 0xE8 else b"\xE9"
                 jump = code_va + entry - (site + 5)
                 staged[offset:offset + 5] = opcode + struct.pack("<i", jump)
+            # Dual-camera 3D audio hooks: SND_GetListenerDistSq, SND_3DUpdate, SND_3DPan
+            for site, stock_hex, entry in (
+                (NATIVE_SND_DIST_SQ, "83 EC 14 80 3D 30 69 81 02 00", SND_DIST_SQ_ENTRY),
+                (NATIVE_SND_3D_UPDATE, "83 EC 18 56 8B 74 24 24", SND_3D_UPDATE_ENTRY),
+                (NATIVE_SND_3D_PAN, "83 EC 18 8B 4C 24 20", SND_3D_PAN_ENTRY),
+            ):
+                expected = bytes.fromhex(stock_hex)
+                rva = site - opt.ImageBase
+                if pe.get_data(rva, len(expected)) != expected:
+                    raise ValueError(f"Unverified audio hook site at 0x{site:X}")
+                off = pe.get_offset_from_rva(rva)
+                jump = code_va + entry - (site + 5)
+                staged[off:off + len(expected)] = b"\xE9" + struct.pack("<i", jump) + b"\x90" * (len(expected) - 5)
             # Only skip entity 0 (self) in Client 0 snapshots; transmit entity 1..N (P2+) so CG_Player draws them.
             snap_rva = NATIVE_SNAPSHOT_PLAYER_FILTER - opt.ImageBase
             if pe.get_data(snap_rva, 5) != bytes.fromhex("3B C5 0F 9C C1"):
