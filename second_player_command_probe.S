@@ -1,3 +1,4 @@
+#include "split_audio_layout.h"
 .intel_syntax noprefix
 .text
 
@@ -131,10 +132,8 @@
     .equ COMPOSITE_COUNT, RENDER_PROBE_DATA + 136
     .equ PRESENTED_PAIRS, RENDER_PROBE_DATA + 140
     .equ CAMERA_SCOPE, RENDER_PROBE_DATA + 176
-    .equ PREVIOUS_PREDICTED_OWNER, RENDER_PROBE_DATA + 180
     .equ CAMERA_APPLICATIONS, RENDER_PROBE_DATA + 184
     .equ ACTIVE_CAPTURE, RENDER_PROBE_DATA + 192
-    .equ SAVED_SCENE_OWNER, RENDER_PROBE_DATA + 200
     .equ PRIMARY_LISTENER_UPDATES, RENDER_PROBE_DATA + 204
     .equ GUEST_LISTENER_SKIPS, RENDER_PROBE_DATA + 208
     .equ LOCAL_SPLIT_SCRIPT_CALLS, RENDER_PROBE_DATA + 212
@@ -144,37 +143,34 @@
     .equ SERVER_STATE_P1, 0x1381d48
     .equ SERVER_STATE_P2, 0x138ce0c
     .equ PLAYER_NUMBER, 0x104
-    .equ CAMERA_STATE_SAVE, RENDER_PROBE_DATA + CAMERA_STATE_SAVE_DELTA
     .equ SCRPLACE_VIEW_SAVE, RENDER_PROBE_DATA + 256
     .equ SCRPLACE_FULL_SAVE, RENDER_PROBE_DATA + 368
     .equ SCRPLACE_SAVED_FLAG, RENDER_PROBE_DATA + 480
     .equ VM_DIAG_P1, RENDER_PROBE_DATA + 484
     .equ VM_DIAG_P2, RENDER_PROBE_DATA + 516
-    .equ PREDICTED_ENT_SAVE, RENDER_PROBE_DATA + 548
     .equ GUEST_INPUT_STATE, RENDER_PROBE_DATA + 560
     .equ SPAWN_STATE, RENDER_PROBE_DATA + 800
-    .equ GUEST_LISTENER, RENDER_PROBE_DATA + 832
-    .equ P1_FASTPATH_FLAG, RENDER_PROBE_DATA + 896
-    .equ SAVED_MAXFPS, RENDER_PROBE_DATA + 900
-    .equ SAVED_MAXFPS_VALID, RENDER_PROBE_DATA + 904
-    .equ SAVED_ANTILAG, RENDER_PROBE_DATA + 908
-    .equ GUEST_SNAPSHOT, CAMERA_STATE_SAVE + NATIVE_PLAYER_STATE_BYTES
-    .equ GUEST_VIEW, GUEST_SNAPSHOT + NATIVE_PLAYER_STATE_BYTES
-    .equ GUEST_SNAPSHOT_READY, GUEST_VIEW + 0x5f0
-    .equ GUEST_RENDERED_COMMAND, GUEST_VIEW + 0x5f4
-    .equ GUEST_SIGHT_DISTANCE, GUEST_VIEW + 0x5f8
-    .equ GUEST_SIGHT_HIT, GUEST_VIEW + 0x5fc
+    .equ GUEST_LISTENER, SPATIAL_AUDIO_DATA
+    .equ GUEST_PREDICTED, PLAYER_CONTEXT_DATA + (PREDICTED_STATE - SCENE_OWNER)
+    .equ GUEST_REFDEF, PLAYER_CONTEXT_DATA + (0x98f948 - SCENE_OWNER)
+    .equ GUEST_READY, PLAYER_CONTEXT_DATA + 0x388d8
+    .equ GUEST_SIGHT_DISTANCE, RENDER_PROBE_DATA + 912
+    .equ GUEST_SIGHT_HIT, RENDER_PROBE_DATA + 916
 
 .Lrender:
-    # The scene has already been built by the stock PC client for this player.
-    # Submit it in the native renderer's sole local slot.
+    # The command publisher passes the same logical seat as the active camera.
     mov eax, dword ptr [CAMERA_SCOPE]
     dec eax
     cmp eax, 1
     ja .Loriginal_view
-    cmp dword ptr [esp + 4], 0
+    cmp dword ptr [esp + 4], eax
     jne .Loriginal_view
-    cmp dword ptr [esp + 8], 0x98f948
+    mov edx, 0x98f948
+    test eax, eax
+    jz .Lcheck_refdef
+    mov edx, GUEST_REFDEF
+.Lcheck_refdef:
+    cmp dword ptr [esp + 8], edx
     jne .Loriginal_view
     cmp dword ptr [VIEW_COUNT], 0
     jne .Loriginal_view
@@ -185,52 +181,42 @@
     push esi
     push edi
     mov ebx, eax
-    mov edi, PRIMARY_VIEW
-    test ebx, ebx
-    jz .Lnative_camera_buffer
-    mov edi, SECONDARY_VIEW
-.Lnative_camera_buffer:
-    mov esi, dword ptr [ebp + 0xc]
-    mov ecx, WORLD_VIEW_BYTES / 4
-    cld
-    rep movsd
-    sub edi, WORLD_VIEW_BYTES
-#if CAPTURE_SPLIT_FRAMES
-    test ebx, ebx
-    jz .Lproject_view
-    call .Lsample_guest_sight
-.Lproject_view:
-#endif
-
-    # CG_CalcFov already scaled cg.refdef.tanHalfFovX/Y proportionally for 2:1 split.
     push dword ptr [ebp + 0x10]
-    push edi
-    push 0
-    call .Lorigin + (0x492e00 - PROBE_BASE)
-    add esp, 12
+    push dword ptr [ebp + 0x0c]
+    push ebx
+    call .Lorigin + (LOCAL_SCENE_ENTRY - PROBE_BASE)
+    add esp,12
+#if CAPTURE_SPLIT_FRAMES
+    test ebx,ebx
+    jz 1f
+    mov edi,SECONDARY_VIEW
+    call .Lsample_guest_sight
+1:
     push eax
     lea eax, [VM_DIAG_P1]
+    mov esi, SCENE_OWNER
+    mov edx, 0xa7606c
     test ebx, ebx
     jz .Lrecord_vm_diag
     lea eax, [VM_DIAG_P2]
+    mov esi, PLAYER_CONTEXT_DATA
+    mov edx, PLAYER_CONTEXT_DATA + 0x388ac
 .Lrecord_vm_diag:
-    mov ecx, dword ptr [0x984c90]
-    mov dword ptr [eax], ecx
-    mov ecx, dword ptr [0x984c34]
-    mov dword ptr [eax + 4], ecx
-    mov ecx, dword ptr [0x984b8c]
-    mov dword ptr [eax + 8], ecx
-    mov ecx, dword ptr [0x98f8dc]
-    mov dword ptr [eax + 12], ecx
-    mov ecx, dword ptr [0xa7606c]
+    .macro diag field, offset
+      mov ecx, dword ptr [esi + (\field - SCENE_OWNER)]
+      mov dword ptr [eax + \offset], ecx
+    .endm
+    diag 0x984c90, 0
+    diag 0x984c34, 4
+    diag 0x984b8c, 8
+    diag 0x98f8dc, 12
+    mov ecx, dword ptr [edx]
     mov dword ptr [eax + 16], ecx
-    mov ecx, dword ptr [0x9945e4]
-    mov dword ptr [eax + 20], ecx
-    mov ecx, dword ptr [0x9a0a48]
-    mov dword ptr [eax + 24], ecx
-    mov ecx, dword ptr [0x96f0a0]
-    mov dword ptr [eax + 28], ecx
+    diag 0x9945e4, 20
+    diag 0x9a0a48, 24
+    diag 0x96f0a0, 28
     pop eax
+#endif
     inc dword ptr [RENDER_PROBE_DATA + ebx * 8]
     mov eax, dword ptr [VIEW_COUNT]
     mov dword ptr [RENDER_PROBE_DATA + ebx * 8 + 4], eax
@@ -264,11 +250,9 @@
     mov eax, dword ptr [eax + 0xc]
     test eax, eax
     jz .Loriginal_view
-    cmp dword ptr [eax], 0x735f6f73       # "so_s"
+    cmp word ptr [eax], 0x6f73        # local Special Ops map prefix "so_"
     jne .Loriginal_view
-    cmp dword ptr [eax + 4], 0x69767275   # "urvi"
-    jne .Loriginal_view
-    cmp dword ptr [eax + 8], 0x5f6c6176   # "val_"
+    cmp byte ptr [eax + 2], 0x5f
     jne .Loriginal_view
     cmp dword ptr [0x1e06980], 0x1197d48 # Server slot 1 entity link
     jne .Loriginal_view
@@ -700,8 +684,15 @@
     mov eax, COMPOSITOR_ADDRESS
     call eax
     add esp, 16
-    cmp dword ptr [FRAME_TRACE], 2      # skip_present (Camera 0 waiting for Camera 1)?
-    jne .Lcontinue_present_capture
+    cmp dword ptr [FRAME_TRACE], 2      # Missing half, or recoverable composition error.
+    jge .Lskip_partial_present
+    cmp dword ptr [FRAME_TRACE], 0
+    jge .Lcontinue_present_capture
+    cmp dword ptr [FRAME_TRACE], 0x88760868 # Keep native device-loss recovery.
+    je .Lcontinue_present_capture
+    cmp dword ptr [FRAME_TRACE], 0x88760869
+    je .Lcontinue_present_capture
+.Lskip_partial_present:
     popad
     popfd
     mov dword ptr [ebp - 0x14], 0       # S_OK
@@ -832,134 +823,137 @@
     call .Lrestore_hud_aspect
     xor eax, eax
     xchg eax, dword ptr [CAMERA_SCOPE]
-    dec eax
-    cmp eax, 1
-    ja .Lframe_done
-    cmp eax, 1
-    jne .Lrestore_primary_view
-    call .Lswap_guest_view
-.Lrestore_primary_view:
-    mov eax, dword ptr [PREDICTED_ENT_SAVE]
-    mov dword ptr [0x98f8dc], eax
-    mov eax, dword ptr [SAVED_SCENE_OWNER]
-    mov dword ptr [SCENE_OWNER], eax
-    cmp dword ptr [P1_FASTPATH_FLAG], 0
+    cmp eax, 2
     jne .Lframe_done
-    mov esi, CAMERA_STATE_SAVE
-    mov edi, PREDICTED_STATE
-    mov ecx, NATIVE_PLAYER_STATE_BYTES / 4
-    cld
-    rep movsd
+    push 0
+    push 2                              # leave guest presentation
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp, 8
 .Lframe_done:
-    mov dword ptr [P1_FASTPATH_FLAG], 0
     popad
     popfd
     ret
 
     .org CAMERA_SELECT_ENTRY, 0xcc
 .Lselect_camera:
-    # This instruction follows snapshot/prediction processing and precedes
-    # player effects, camera transforms, viewmodel and scene submission.
+    # Shared frame work has completed. Bind this camera for its view, weapon
+    # and scene submission. The earlier effect update has its own short scope.
     pushfd
     pushad
-    call .Lis_ui_active
+    call .Lchoose_frame_seat
     test eax, eax
-    jnz .Lcamera_selected
-    cmp dword ptr [CAMERA_SCOPE], -1
-    jne .Lcamera_selected
-    test ebp, ebp
-    jne .Lcamera_selected
-    cmp byte ptr [0xa98aac], 0
-    jne .Lcamera_selected
-    cmp dword ptr [0x9310f0], 2
-    jne .Lcamera_selected
-    cmp dword ptr [P1_CONNECTION_STATE], 6
-    jne .Lcamera_selected
-    cmp dword ptr [P2_CONNECTION_STATE], 6
-    jne .Lcamera_selected
-    cmp dword ptr [0x1e02b0c], 4
-    jne .Lcamera_selected
-    mov eax, dword ptr [0x1e06e80]
+    js .Lcamera_selected
+    mov ebx, eax
+    test ebx, ebx
+    jz .Lseat_selected
+    push 0
+    push 1                              # enter guest presentation
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp, 8
     test eax, eax
     jz .Lcamera_selected
-    mov eax, dword ptr [eax + 0xc]
-    test eax, eax
-    jz .Lcamera_selected
-    cmp dword ptr [eax], 0x735f6f73
-    jne .Lcamera_selected
-    cmp dword ptr [eax + 4], 0x69767275
-    jne .Lcamera_selected
-    cmp dword ptr [eax + 8], 0x5f6c6176
-    jne .Lcamera_selected
-    cmp dword ptr [0x1e06980], 0x1197d48
-    jne .Lcamera_selected
-    cmp dword ptr [0x1197be4], SERVER_STATE_P1
-    jne .Lcamera_selected
-    cmp dword ptr [0x1197e54], SERVER_STATE_P2
-    jne .Lcamera_selected
-    cmp dword ptr [SERVER_STATE_P1 + PLAYER_NUMBER], 0
-    jne .Lcamera_selected
-    cmp dword ptr [GUEST_SNAPSHOT_READY], 1
-    jne .Lcamera_selected
-    cmp dword ptr [GUEST_SNAPSHOT + PLAYER_NUMBER], 1
-    jne .Lcamera_selected
-
-    # Configure uncapped FPS, frametime guard & zero-ping close-range hitboxes
-    call .Lsplit_setup_timing
-    mov eax, dword ptr [RENDER_PROBE_DATA]
-    xor ebx, ebx
-    cmp eax, dword ptr [RENDER_PROBE_DATA + 8]
-    seta bl
-    mov eax, dword ptr [PREDICTED_STATE + PLAYER_NUMBER]
-    mov dword ptr [PREVIOUS_PREDICTED_OWNER], eax
-    mov dword ptr [P1_FASTPATH_FLAG], 0
-    test ebx, ebx
-    jnz .Lsave_and_swap_guest
-    # Zero-copy fast path for P1 when PREDICTED_STATE already belongs to P1 (saves 88 KB/frame!).
-    cmp dword ptr [PREVIOUS_PREDICTED_OWNER], 0
-    jne .Lsave_and_install_p1
-    mov dword ptr [P1_FASTPATH_FLAG], 1
-    jmp .Linstall_scene_owner
-.Lsave_and_install_p1:
-    mov esi, PREDICTED_STATE
-    mov edi, CAMERA_STATE_SAVE
-    mov ecx, NATIVE_PLAYER_STATE_BYTES / 4
-    cld
-    rep movsd
-    mov esi, SERVER_STATE_P1
-    jmp .Linstall_camera_state
-.Lsave_and_swap_guest:
-    mov esi, PREDICTED_STATE
-    mov edi, CAMERA_STATE_SAVE
-    mov ecx, NATIVE_PLAYER_STATE_BYTES / 4
-    cld
-    rep movsd
-    call .Lswap_guest_view
-    mov esi, GUEST_SNAPSHOT
-    mov eax, dword ptr [esi]
-    mov dword ptr [GUEST_RENDERED_COMMAND], eax
-.Linstall_camera_state:
-    mov edi, PREDICTED_STATE
-    mov ecx, NATIVE_PLAYER_STATE_BYTES / 4
-    cld
-    rep movsd
-    test ebx, ebx
-    jz .Linstall_scene_owner
-    call .Loverlay_p2_aim
-.Linstall_scene_owner:
-    call .Lfinalize_guest_viewmodel
+.Lseat_selected:
     inc dword ptr [CAMERA_APPLICATIONS + ebx * 4]
-    mov eax, dword ptr [SCENE_OWNER]
-    mov dword ptr [SAVED_SCENE_OWNER], eax
-    mov dword ptr [SCENE_OWNER], ebx
     inc ebx
     mov dword ptr [CAMERA_SCOPE], ebx
     call .Lapply_hud_aspect
 .Lcamera_selected:
+    cmp dword ptr [CAMERA_SCOPE], 2
+    jne .Lload_host_hands
+    popad
+    popfd
+    mov eax, dword ptr [GUEST_PREDICTED + 0x108]
+    jmp .Lorigin + (0x42c4a0 - PROBE_BASE)
+.Lload_host_hands:
     popad
     popfd
     mov eax, dword ptr [0x984c90]
     jmp .Lorigin + (0x42c4a0 - PROBE_BASE)
+
+    # The two stages of a camera frame must agree on the seat. -1 means stock.
+.Lchoose_frame_seat:
+    call .Lis_ui_active
+    test eax, eax
+    jnz .Lno_split_seat
+    cmp dword ptr [CAMERA_SCOPE], -1
+    jne .Lno_split_seat
+    test ebp, ebp
+    jne .Lno_split_seat
+    cmp byte ptr [0xa98aac], 0
+    jne .Lno_split_seat
+    cmp dword ptr [0x9310f0], 2
+    jne .Lno_split_seat
+    cmp dword ptr [P1_CONNECTION_STATE], 6
+    jne .Lno_split_seat
+    cmp dword ptr [P2_CONNECTION_STATE], 6
+    jne .Lno_split_seat
+    cmp dword ptr [0x1e02b0c], 4
+    jne .Lno_split_seat
+    mov eax, dword ptr [0x1e06e80]
+    test eax, eax
+    jz .Lno_split_seat
+    mov eax, dword ptr [eax + 0xc]
+    test eax, eax
+    jz .Lno_split_seat
+    cmp word ptr [eax], 0x6f73        # local Special Ops map prefix "so_"
+    jne .Lno_split_seat
+    cmp byte ptr [eax + 2], 0x5f
+    jne .Lno_split_seat
+    cmp dword ptr [0x1e06980], 0x1197d48
+    jne .Lno_split_seat
+    cmp dword ptr [0x1197be4], SERVER_STATE_P1
+    jne .Lno_split_seat
+    cmp dword ptr [0x1197e54], SERVER_STATE_P2
+    jne .Lno_split_seat
+    cmp dword ptr [SERVER_STATE_P1 + PLAYER_NUMBER], 0
+    jne .Lno_split_seat
+    cmp dword ptr [GUEST_READY], 1
+    jne .Lno_split_seat
+    cmp dword ptr [GUEST_PREDICTED + PLAYER_NUMBER], 1
+    jne .Lno_split_seat
+
+    mov eax, dword ptr [RENDER_PROBE_DATA]
+    cmp eax, dword ptr [RENDER_PROBE_DATA + 8]
+    seta al
+    movzx eax, al
+    ret
+.Lno_split_seat:
+    mov eax, -1
+    ret
+
+    .org 0xc70, 0xcc
+    pushfd
+    pushad
+    call .Lchoose_frame_seat
+    cmp eax, 1
+    jne 1f
+    push 0
+    push 14
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp, 8
+    test eax, eax
+    jz 1f
+    popad
+    popfd
+    mov eax, dword ptr [GUEST_PREDICTED + (0x9850a0 - PREDICTED_STATE)]
+    jmp .Lorigin + (0x42c3b3 - PROBE_BASE)
+1:  popad
+    popfd
+    mov eax, dword ptr [0x9850a0]
+    jmp .Lorigin + (0x42c3b3 - PROBE_BASE)
+
+    .org 0xcb8, 0xcc
+    cmp dword ptr [PLAYER_CONTEXT_DATA + 0x388e0], 2
+    jne 1f
+    pushad
+    push 0
+    push 15
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp, 8
+    popad
+1:  fldz
+    add esp, 0x10
+    jmp .Lorigin + (0x42c40e - PROBE_BASE)
 
     .org CAMERA_VIEWER_ENTRY, 0xcc
 .Lscene_viewer:
@@ -986,36 +980,27 @@
 
     .org CAMERA_LISTENER_ENTRY, 0xcc
 .Lupdate_sound_listener:
-    # Dual-camera 3D spatial audio: Camera 1 updates stock listener[0];
-    # Camera 2 updates isolated GUEST_LISTENER so both cameras hear 3D audio cleanly.
-    cmp dword ptr [CAMERA_SCOPE], 2
+    # Both split renderers get their poses after simulation. The stock Miles
+    # listener is still maintained for native callers and for single player.
+    cmp dword ptr [CAMERA_SCOPE],2
     je .Lupdate_guest_listener
-    cmp dword ptr [CAMERA_SCOPE], 1
+    cmp dword ptr [CAMERA_SCOPE],1
     jne .Lcheck_listener_active
     inc dword ptr [PRIMARY_LISTENER_UPDATES]
     jmp .Lorigin + (0x4a1830 - PROBE_BASE)
 .Lcheck_listener_active:
-    cmp dword ptr [0x9310f0], 2
+    cmp dword ptr [0x9310f0],2
     jne .Lclear_guest_listener
-    cmp dword ptr [P2_CONNECTION_STATE], 6
+    cmp dword ptr [P2_CONNECTION_STATE],6
     je .Lkeep_guest_listener
 .Lclear_guest_listener:
-    mov byte ptr [GUEST_LISTENER + 0x38], 0
+    call .Ldrop_guest_listener
+    mov byte ptr [GUEST_LISTENER + 64 + 0x38],0
 .Lkeep_guest_listener:
     jmp .Lorigin + (0x4a1830 - PROBE_BASE)
 .Lupdate_guest_listener:
-    pushad
-    push dword ptr [esp + 48]            # viewaxis (arg4 = 0x98f96c)
-    push dword ptr [esp + 48]            # vieworg  (arg3 = 0x98f960)
-    push GUEST_LISTENER
-    push 0                               # mode 0: updateGuestListener
-    mov eax, AUDIO_HUD_ADDRESS
-    call eax
-    add esp, 16
-    popad
     inc dword ptr [GUEST_LISTENER_SKIPS]
     ret
-
     .org COMPOSITOR_SHUTDOWN_ENTRY, 0xcc
 .Lrelease_compositor_targets:
     # This routine is shared by native device reset and renderer shutdown.
@@ -1038,7 +1023,7 @@
 .Lscript_split_screen:
     # Survival's spawn script uses this predicate to select its second start.
     # It runs before both clients reach the active render state.
-    call .Llocal_survival_split
+    call .Llocal_specops_split
     test eax, eax
     jz .Lscript_split_stock
     cmp dword ptr [LOCAL_SPLIT_SCRIPT_CALLS], 0
@@ -1054,7 +1039,7 @@
 .Lscript_split_stock:
     jmp .Lorigin + (0x5dea10 - PROBE_BASE)
 
-.Llocal_survival_split:
+.Llocal_specops_split:
     cmp byte ptr [0xa98aac], 0
     jne .Lother_mode
     cmp dword ptr [0x9310f0], 2
@@ -1065,11 +1050,9 @@
     mov eax, dword ptr [eax + 0xc]
     test eax, eax
     jz .Lother_mode
-    cmp dword ptr [eax], 0x735f6f73       # "so_s"
+    cmp word ptr [eax], 0x6f73        # local Special Ops map prefix "so_"
     jne .Lother_mode
-    cmp dword ptr [eax + 4], 0x69767275   # "urvi"
-    jne .Lother_mode
-    cmp dword ptr [eax + 8], 0x5f6c6176   # "val_"
+    cmp byte ptr [eax + 2], 0x5f
     sete al
     movzx eax, al
     ret
@@ -1086,7 +1069,7 @@
     call .Lorigin + (0x4c6f00 - PROBE_BASE)
     add esp, 4
     push eax
-    call .Llocal_survival_split
+    call .Llocal_specops_split
     test eax, eax
     jz .Lprecache_done
     mov ecx, dword ptr [esp + 8]
@@ -1119,7 +1102,7 @@
     jne .Lnative_setmodel
     cmp dword ptr [0x1197e54], 0
     je .Lnative_setmodel
-    call .Llocal_survival_split
+    call .Llocal_specops_split
     test eax, eax
     jz .Lnative_setmodel
     mov ecx, dword ptr [esp + 8]
@@ -1166,101 +1149,58 @@
 
     .org PRIMARY_PREDICTION_ENTRY, 0xcc
 .Lpredict_local_player:
-    # The PC prediction function advances a single CG playerState. Running
-    # it with the guest's command history applies that history to P1.
-    cmp byte ptr [0xa98aac], 0
-    jne .Lnative_prediction
-    cmp dword ptr [0x9310f0], 2
-    jne .Lnative_prediction
-    test ebx, ebx
-    jz .Lprimary_prediction
-    cmp ebx, 1
-    jne .Lnative_prediction
-    call .Llocal_survival_split
-    test eax, eax
+    call .Llocal_specops_split
+    test eax,eax
     jz .Lnative_prediction
-    inc dword ptr [RENDER_PROBE_DATA + 224]
-    xor eax, eax
-    ret
-.Lprimary_prediction:
-    # Snapshot handling can leave the guest in the singleton CG playerState.
-    # Seed the stock P1 prediction from its own native authoritative state.
-    cmp dword ptr [PREDICTED_STATE + PLAYER_NUMBER], 1
-    jne .Lnative_prediction
+    cmp ebx,1
+    je .Lskip_local_prediction          # an unspawned guest has no host command stream
     call .Lvalidated_guest_state
-    test eax, eax
+    test eax,eax
     jz .Lnative_prediction
-    push esi
-    push edi
-    mov esi, SERVER_STATE_P1
-    mov edi, PREDICTED_STATE
-    mov ecx, NATIVE_PLAYER_STATE_BYTES / 4
-    cld
-    rep movsd
-    pop edi
-    pop esi
-    mov dword ptr [SCENE_OWNER], 0
+.Lskip_local_prediction:
+    inc dword ptr [RENDER_PROBE_DATA + 224]
+    xor eax,eax
+    ret
 .Lnative_prediction:
     jmp .Lorigin + (0x56b960 - PROBE_BASE)
 
     .org PRIMARY_POST_PREDICTION_ENTRY, 0xcc
 .Lpublish_local_player_state:
     cmp dword ptr [esp + 4], 1
-    jne .Lnative_post_prediction
-    call .Llocal_survival_split
-    test eax, eax
-    jz .Lnative_post_prediction
+    ja .Lnative_post_prediction
     call .Lvalidated_guest_state
+    test eax,eax
+    jnz .Lpublish_authority
+    cmp dword ptr [esp + 4], 0
+    je .Lnative_post_prediction
+    call .Llocal_specops_split
+    test eax,eax
+    jz .Lnative_post_prediction
+    jmp .Lpost_prediction_done
+.Lpublish_authority:
+    cmp dword ptr [esp + 4], 1
+    je 1f
+    mov eax,SERVER_STATE_P1
+1:  push eax
+    push 18                             # project the committed local server state
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp, 8
     test eax, eax
     jz .Lpost_prediction_done
-    # Publish J2's client snapshot independently of the camera cadence.
-    # The native server state remains owned by simulation.
-    push esi
-    push edi
-    mov esi, eax
-    mov eax, dword ptr [esi]
-    cmp dword ptr [GUEST_SNAPSHOT_READY], 0
-    je .Lreset_guest_view
-    cmp eax, dword ptr [GUEST_SNAPSHOT]
-    jae .Lcopy_guest_snapshot
-.Lreset_guest_view:
-    mov edi, GUEST_VIEW
-    xor eax, eax
-    mov ecx, GUEST_VIEW_STATE_BYTES / 4
-    cld
-    rep stosd
-    # Match CG_Init cpose_t defaults for guest viewModelPose[0..1].
-    mov byte ptr [GUEST_VIEW + 0x150 + 2], 0x10
-    mov byte ptr [GUEST_VIEW + 0x1b0 + 2], 0x10
-.Lcopy_guest_snapshot:
-    # Skip redundant 44KB memcpy when P2's server commandTime hasn't changed since last frame
-    cmp dword ptr [GUEST_SNAPSHOT_READY], 0
-    je .Ldo_copy_guest_snapshot
-    cmp eax, dword ptr [GUEST_SNAPSHOT]
-    je .Lskip_copy_guest_snapshot
-.Ldo_copy_guest_snapshot:
-    mov edi, GUEST_SNAPSHOT
-    mov ecx, NATIVE_PLAYER_STATE_BYTES / 4
-    cld
-    rep movsd
-    mov dword ptr [GUEST_SNAPSHOT_READY], 1
-    push GUEST_SNAPSHOT
-    push 1
-    call .Lorigin + (0x43d4e0 - PROBE_BASE)
-    add esp, 8
-.Lskip_copy_guest_snapshot:
-    pop edi
-    pop esi
     inc dword ptr [RENDER_PROBE_DATA + 228]
     ret
 .Lpost_prediction_done:
-    mov dword ptr [GUEST_SNAPSHOT_READY], 0
+    call .Ldrop_guest_listener
+    push 0
+    push 3                              # guest disconnected
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp, 8
     ret
 .Lnative_post_prediction:
     jmp .Lorigin + (0x4b8e70 - PROBE_BASE)
 
 .Lvalidated_guest_state:
-    call .Llocal_survival_split
+    call .Llocal_specops_split
     test eax, eax
     jz .Lunbound_guest
     cmp dword ptr [0x1e02b0c], 4         # Server client 1 is active.
@@ -1281,71 +1221,14 @@
     xor eax, eax
     ret
 
-.Lswap_guest_view:
-    # Isolate graphics-only client state per player: ADS/zoom/FOV transitions,
-    # prediction correction, damage flash + viewDamage arcs, gun axis/origin/sway,
-    # and viewModelPose[0..1]. Intentionally keep cached viewmodel handles
-    # (0x9945d0..dc) reflecting the singleton DObj so CG_UpdateViewmodel auto-rebuilds.
-    # Total: 268 dwords = 0x430 bytes (< 0x5f0).
-    mov edi, GUEST_VIEW
-    mov esi, 0x98f8e0
-    mov ecx, 1
-    call .Lswap_view_words
-    mov esi, 0x98f90c
-    mov ecx, 7
-    call .Lswap_view_words
-    mov esi, 0x98f92c
-    mov ecx, 4
-    call .Lswap_view_words
-    mov esi, 0x98f9ac
-    mov ecx, 4
-    call .Lswap_view_words
-    mov esi, 0x994468
-    mov ecx, 1
-    call .Lswap_view_words
-    mov esi, 0x9944b4
-    mov ecx, 9
-    call .Lswap_view_words
-    mov esi, 0x9944d8
-    mov ecx, 16
-    call .Lswap_view_words
-    mov esi, 0x9945e4
-    mov ecx, 1
-    call .Lswap_view_words
-    mov esi, 0x9945f0
-    mov ecx, 1
-    call .Lswap_view_words
-    mov esi, 0x994ff4
-    mov ecx, 40
-    call .Lswap_view_words
-    mov esi, 0x9a0a38
-    mov ecx, 48
-    call .Lswap_view_words
-    mov esi, 0x9a1930
-    mov ecx, 2
-    call .Lswap_view_words
-    mov esi, 0x9a1afc
-    mov ecx, 130
-    call .Lswap_view_words
-    mov esi, 0x9a1d54
-    mov ecx, 4
-.Lswap_view_words:
-    mov eax, dword ptr [edi]
-    mov edx, dword ptr [esi]
-    mov dword ptr [esi], eax
-    mov dword ptr [edi], edx
-    add esi, 4
-    add edi, 4
-    dec ecx
-    jnz .Lswap_view_words
-    ret
-
 .Lframe_guest_input:
     # ESI points to the guest's private command, never J1's history.
     push SERVER_STATE_P2
     call .Lorigin + (0x4d4a70 - PROBE_BASE)
     add esp, 4
     mov dword ptr [esi + 0x14], eax
+    mov eax, dword ptr [SERVER_STATE_P2 + 0x324]
+    mov dword ptr [esi + 0x18], eax
     # Integrate aim using the interval between publications. The server
     # may consume multiple commands in one tick.
     xor ecx, ecx
@@ -1385,42 +1268,14 @@
     ret
 
 .Lapply_hud_aspect:
-    # Keep UI / pause screens unscaled; compensate 2:1 vertical stretch only for live HUD.
-    # ScreenPlacement is EXACTLY 0x6C bytes (27 dwords) — 0xB4DCFC is safeArea_horizontal!
     call .Lis_ui_active
     test eax, eax
-    jnz .Lhud_aspect_done
-    cmp dword ptr [SCRPLACE_SAVED_FLAG], 0
-    jne .Lhud_aspect_done
-    mov esi, 0xb4dc90
-    mov edi, SCRPLACE_VIEW_SAVE
-    mov ecx, 0x6c / 4
-    cld
-    rep movsd
-    mov esi, 0xb4dd70
-    mov edi, SCRPLACE_FULL_SAVE
-    mov ecx, 0x6c / 4
-    rep movsd
-    mov dword ptr [SCRPLACE_SAVED_FLAG], 1
-    mov esi, 0xb4dc90
-    xor ebx, ebx
-    call .Lscale_scrplace_struct
-    mov esi, 0xb4dd70
-    mov ebx, 1
-    call .Lscale_scrplace_struct
-.Lhud_aspect_done:
-    ret
-
-.Lscale_scrplace_struct:
-    pushad
-    push 0
-    push ebx                             # isFullPlacement (0=View, 1=Full)
-    push esi
-    push 4                               # mode 4: applyUniversalSplitHud
+    jnz .Lhud_skip
+    push dword ptr [CAMERA_SCOPE]
     mov eax, AUDIO_HUD_ADDRESS
     call eax
-    add esp, 16
-    popad
+    add esp, 4
+.Lhud_skip:
     ret
 
 .Lframe_primary_gamepad:
@@ -1465,33 +1320,7 @@
     ret
 
 .Lrestore_hud_aspect:
-    cmp dword ptr [SCRPLACE_SAVED_FLAG], 0
-    je .Lhud_aspect_done
-    mov esi, SCRPLACE_VIEW_SAVE
-    mov edi, 0xb4dc90
-    mov ecx, 0x6c / 4
-    cld
-    rep movsd
-    mov esi, SCRPLACE_FULL_SAVE
-    mov edi, 0xb4dd70
-    mov ecx, 0x6c / 4
-    rep movsd
-    mov dword ptr [SCRPLACE_SAVED_FLAG], 0
-    ret
-
-.Lfinalize_guest_viewmodel:
-    mov eax, dword ptr [0x98f8dc]
-    mov dword ptr [PREDICTED_ENT_SAVE], eax
-    test ebx, ebx
-    jz .Lfinalize_vm_done
-    mov dword ptr [0x98f8dc], 0x9ac1a4
-    cmp dword ptr [0x984c90], 0
-    jg .Lfinalize_vm_done
-    mov eax, dword ptr [SERVER_STATE_P1 + 0x108]
-    test eax, eax
-    jle .Lfinalize_vm_done
-    mov dword ptr [0x984c90], eax
-.Lfinalize_vm_done:
+    mov dword ptr [HUD_DATA], 0
     ret
 
 #if CAPTURE_SPLIT_FRAMES
@@ -1550,6 +1379,24 @@
 .Lprimary_test_finished:
     ret
 #endif
+    # Both client getters are ordinary C return-value functions. Preserve
+    # the incoming flags and choose a private layout only on its owner thread.
+    .macro hud_getter offset, original, field
+    .org \offset, 0xcc
+    pushfd
+    mov eax, dword ptr fs:[0x24]
+    cmp eax, dword ptr [HUD_DATA]
+    jne 1f
+    mov eax, dword ptr [HUD_DATA + 4]
+    add eax, \field
+    popfd
+    ret
+1:  mov eax, \original
+    popfd
+    ret
+    .endm
+    hud_getter 0x15a0, 0xb4dc90, 0
+    hud_getter 0x15d0, 0xb4dd70, 0x6c
     .org CAMERA_ENTITY_EXCLUDE_ENTRY, 0xcc
 .Lentity_exclude:
     push edx
@@ -1591,19 +1438,21 @@
     dec eax
     cmp eax, 1
     ja .Lfov_done
-    fld dword ptr [0x98f95c]
+    mov edx, dword ptr [esp + 16]
+    mov ecx, dword ptr [esp + 12]
+    fld dword ptr [edx]
     fcomp dword ptr [FOV_MIN_TAN]
     fnstsw ax
     test ah, 0x45
     jnz .Lfov_done
-    fld dword ptr [0x98f958]
+    fld dword ptr [ecx]
     fcomp dword ptr [FOV_MIN_TAN]
     fnstsw ax
     test ah, 0x45
     jnz .Lfov_done
-    fld dword ptr [0x98f95c]
+    fld dword ptr [edx]
     fmul dword ptr [FOV_CAP_NUM]
-    fdiv dword ptr [0x98f958]          # st(0) = cap = 2.75f / (tanX / tanY)
+    fdiv dword ptr [ecx]          # st(0) = cap = 2.75f / (tanX / tanY)
     fld dword ptr [FOV_BASE_SCALE]     # st(0) = 1.50f, st(1) = cap
     fcom st(1)
     fnstsw ax
@@ -1614,12 +1463,12 @@
 .Lfov_use_base_scale:
     fstp st(1)                         # keep 1.50f
 .Lfov_apply_scale:
-    fld dword ptr [0x98f958]
+    fld dword ptr [ecx]
     fmul st(0), st(1)
-    fstp dword ptr [0x98f958]
+    fstp dword ptr [ecx]
     fmul dword ptr [FOV_HALF]
-    fmul dword ptr [0x98f95c]
-    fstp dword ptr [0x98f95c]
+    fmul dword ptr [edx]
+    fstp dword ptr [edx]
 .Lfov_done:
     ret
 .Lfov_min_tan:
@@ -1638,32 +1487,19 @@
     .org G_INIT_GAME_ENTRY, 0xcc
 .Lg_init_local_coop:
     # Completely decouple Solo Play from Split Screen:
-    # Only admit 2 local players when online==0, map is so_survival_*, AND
+    # Only admit 2 local players when online==0, map is so_*, AND
     # user explicitly entered Split Screen (splitSessionActive!=0) or splitscreen dvar==1.
     mov dword ptr [0x9310f0], 1
     pushfd
     pushad
     xor eax, eax
     mov edi, SPAWN_STATE
-    mov ecx, 6
+    mov ecx, 12
     cld
     rep stosd
-    mov byte ptr [GUEST_LISTENER + 0x38], 0
-    # Restore com_maxfps and g_singleplayerAntilag cleanly before checking split admission
-    cmp dword ptr [SAVED_MAXFPS_VALID], 0
-    je .Lg_init_check_antilag
-    mov eax, dword ptr [0x176b540]
-    test eax, eax
-    jz .Lg_init_clear_maxfps
-    mov ecx, dword ptr [SAVED_MAXFPS]
-    mov dword ptr [eax + 0xc], ecx
-.Lg_init_clear_maxfps:
-    mov dword ptr [SAVED_MAXFPS_VALID], 0
-.Lg_init_check_antilag:
-    mov eax, dword ptr [0x12cfb70]
-    test eax, eax
-    jz .Lg_init_check_mode
-    mov byte ptr [eax + 0xc], 1
+    mov edi, GUEST_LISTENER
+    mov ecx, AUDIO_STORAGE_BYTES / 4
+    rep stosd
 .Lg_init_check_mode:
     cmp byte ptr [0xa98aac], 0
     jne .Lg_init_done
@@ -1673,11 +1509,9 @@
     mov eax, dword ptr [eax + 0xc]
     test eax, eax
     jz .Lg_init_done
-    cmp dword ptr [eax], 0x735f6f73       # "so_s"
+    cmp word ptr [eax], 0x6f73        # local Special Ops map prefix "so_"
     jne .Lg_init_done
-    cmp dword ptr [eax + 4], 0x69767275   # "urvi"
-    jne .Lg_init_done
-    cmp dword ptr [eax + 8], 0x5f6c6176   # "val_"
+    cmp byte ptr [eax + 2], 0x5f
     jne .Lg_init_done
     # Explicit dvar "splitscreen" == 1?
     mov edi, 0x8441dc                      # "splitscreen"
@@ -1735,7 +1569,7 @@
     cmp eax, 4
     jae .Lspawn_point_done
     mov ebx, eax
-    call .Llocal_survival_split
+    call .Llocal_specops_split
     test eax, eax
     jz .Lspawn_point_done
     push SPAWN_STATE
@@ -1764,14 +1598,10 @@
     div ecx
     test edx, edx
     jnz .Lend_frame_done
-    cmp eax, 1
-    jb .Lend_frame_done
     cmp eax, 4
     jae .Lend_frame_done
-    bt dword ptr [SPAWN_STATE], eax
-    jc .Lend_frame_done
     push eax
-    call .Llocal_survival_split
+    call .Llocal_specops_split
     pop ecx
     test eax, eax
     jz .Lend_frame_done
@@ -1779,7 +1609,7 @@
     push 0
     push 0
     push ecx
-    push 1                             # mode 1: post-script spawn separation
+    push 1                             # mode 1: post-script spawn separation + world weapon DObj sync
     mov eax, SPAWN_SELECT_ADDRESS
     call eax
     add esp, 20
@@ -1815,7 +1645,7 @@
     call .Lis_ui_active
     test eax, eax
     jnz .Lkey_pass_through
-    call .Llocal_survival_split
+    call .Llocal_specops_split
     test eax, eax
     jz .Lkey_pass_through
     cmp dword ptr [P2_CONNECTION_STATE], 6
@@ -1861,7 +1691,7 @@
     push GUEST_LISTENER
     push dword ptr [esp + 16]            # origin
     push 1                               # mode 1: nearestListenerDistSq
-    mov eax, AUDIO_HUD_ADDRESS
+    mov eax, SPATIAL_AUDIO_ENTRY
     call eax
     add esp, 16
     fld dword ptr [esp]
@@ -1880,7 +1710,7 @@
     push dword ptr [esp + 12]            # arg2: soundOrigin
     push dword ptr [esp + 12]            # arg1: channelIdx
     push 2                               # mode 2: updateMiles3DPosition(viaHandle=false)
-    mov eax, AUDIO_HUD_ADDRESS
+    mov eax, SPATIAL_AUDIO_ENTRY
     call eax
     add esp, 16
     ret
@@ -1898,7 +1728,7 @@
     push dword ptr [esp + 16]            # arg3: soundOrigin
     push dword ptr [esp + 12]            # arg1: channelIdx
     push 3                               # mode 3: updateMiles3DPosition(viaHandle=true)
-    mov eax, AUDIO_HUD_ADDRESS
+    mov eax, SPATIAL_AUDIO_ENTRY
     call eax
     add esp, 16
     ret
@@ -1922,7 +1752,7 @@
     push GUEST_LISTENER
     push dword ptr [esp + 28]            # arg0: soundOrigin
     push 6                               # mode 6: nearestListenerDist
-    mov eax, AUDIO_HUD_ADDRESS
+    mov eax, SPATIAL_AUDIO_ENTRY
     call eax
     add esp, 16
     fld dword ptr [esp]
@@ -1950,7 +1780,7 @@
     push GUEST_LISTENER
     push edx                             # origin
     push 1                               # mode 1: nearestListenerDistSq
-    mov eax, AUDIO_HUD_ADDRESS
+    mov eax, SPATIAL_AUDIO_ENTRY
     call eax
     add esp, 16
     pop edx
@@ -1979,7 +1809,7 @@
     push GUEST_LISTENER
     push ecx
     push 1
-    mov edx, AUDIO_HUD_ADDRESS
+    mov edx, SPATIAL_AUDIO_ENTRY
     call edx
     add esp, 16
     mov eax, dword ptr [esp + 16]        # caller eax (channelIdx * 0x10c)
@@ -1989,7 +1819,7 @@
     push GUEST_LISTENER
     push ecx
     push 1
-    mov edx, AUDIO_HUD_ADDRESS
+    mov edx, SPATIAL_AUDIO_ENTRY
     call edx
     add esp, 16
     fld dword ptr [esp]                  # st(1): candDistSq
@@ -2006,109 +1836,299 @@
 
     .org SND_RESET_LISTENER_ENTRY, 0xcc
 .Lsnd_reset_listener:
-    cmp dword ptr [esp + 4], 0
-    jne .Lsnd_reset_stock
+    mov dword ptr [GUEST_LISTENER+AUDIO_GENERATION],0
+    cmp dword ptr [esp + 4], 1
+    jne .Lsnd_reset_primary
     mov byte ptr [GUEST_LISTENER + 0x38], 0
+    ret
+.Lsnd_reset_primary:
+    mov byte ptr [GUEST_LISTENER + 0x38], 0
+    mov byte ptr [GUEST_LISTENER + 64 + 0x38], 0
 .Lsnd_reset_stock:
     mov ecx, dword ptr [esp + 4]
     mov eax, ecx
     jmp .Lorigin + (0x48f0f6 - PROBE_BASE)
+
+    .org 0x1da0, 0xcc
+.Lscene_lod:
+    # This prepass uses the previous refdef, before CG builds the next view.
+    pushad
+    call .Lchoose_frame_seat
+    cmp eax,1
+    jne 1f
+    push 0
+    push 20                         # Bind the current world skeleton basis.
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp,8
+    test eax,eax
+    jz 1f
+    mov dword ptr [esp+36],eax
+1:  popad
+    jmp .Lorigin + (0x4b0850 - PROBE_BASE)
+
+    .org 0x1dd0, 0xcc
+.Lbuild_guest_camera:
+    mov eax,dword ptr [CAMERA_SCOPE]
+    dec eax
+    cmp eax,1
+    ja 1f
+    push eax
+    push esp
+    push 17
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp,12
+    ret
+1:  jmp .Lorigin + (0x575830 - PROBE_BASE)
 
 #if CAPTURE_SPLIT_FRAMES
     .org 0x1df0, 0xcc
     .float 128.0
 #endif
 
-    .org SCRPLACE_EPILOGUE_ENTRY, 0xcc
-.Lscrplace_universal_epilogue:
-    # Hooked at 0x583f62 (ScrPlace_SetupFloatViewport return): normalize ALL 2D viewports
-    # to exact 1:1 proportions and clean edge docking for every monitor aspect ratio.
-    fstp dword ptr [ebx + 0x68]
-    cmp dword ptr [SCRPLACE_SAVED_FLAG], 0
-    jne .Lscrplace_done
+    .org 0x1e60, 0xcc
+.Lpose_for_hand_handle:
+    # Stock 562060 has already dispatched world entities below 0x800.
+    # Queued work retains the handle even after the submitting thread has
+    # left the guest scope. The handle encodes the owner and the hand.
+    sub eax, 0x800
+    cmp eax, 3
+    ja .Lother_special_pose
+    cmp eax, 2
+    jae .Lguest_hand_pose
+    imul eax, eax, 0x60
+    add eax, 0x9a0a38
+    ret
+.Lguest_hand_pose:
+    sub eax, 2
+    imul eax, eax, 0x60
+    add eax, PLAYER_CONTEXT_DATA + (0x9a0a38 - SCENE_OWNER)
+    ret
+.Lother_special_pose:
+    jmp .Lorigin + (0x56207c - PROBE_BASE)
+
+    # Keep the user's simulation clock and anti-lag dvar intact. The local
+    # server owns both players at the current tick. Bypass rewind and its
+    # matching restore together, only when no remote client participates.
+    .org 0x1ec0, 0xcc
+    call .Llocal_specops_split
+    test eax, eax
+    jnz 1f
+    jmp .Lorigin + (0x4ba400 - PROBE_BASE)
+1:  ret
+    .org 0x1ee0, 0xcc
+    call .Llocal_specops_split
+    test eax, eax
+    jnz 1f
+    jmp .Lorigin + (0x4b59c0 - PROBE_BASE)
+1:  ret
+#if CAPTURE_SPLIT_FRAMES
+    # Both probes are passive and confined to capture builds. Count the
+    # first-person gate separately from actual first-hand scene submissions.
+    .org 0x1f00, 0xcc
+.Ltrace_weapon_gate:
+    pushfd
+    push eax
+    mov eax, dword ptr [CAMERA_SCOPE]
+    dec eax
+    cmp eax, 1
+    ja 1f
+    shl eax, 5
+    inc dword ptr [eax + RENDER_PROBE_DATA + 920]
+    cmp dword ptr [esp + 28], 0
+    je 1f
+    inc dword ptr [eax + RENDER_PROBE_DATA + 924]
+1:  pop eax
+    popfd
+    jmp .Lorigin + (0x47e800 - PROBE_BASE)
+.org 0x1f40, 0xcc
+.Ltrace_weapon_submit:
+    pushfd
+    push eax
+    mov eax, dword ptr [CAMERA_SCOPE]
+    dec eax
+    cmp eax, 1
+    ja 1f
+    cmp dword ptr [esp + 20], 0x7ff
+    jne 1f
+    shl eax, 5
+    inc dword ptr [eax + RENDER_PROBE_DATA + 928]
+    push ecx
+    mov ecx, dword ptr [esp + 16]
+    mov dword ptr [eax + RENDER_PROBE_DATA + 932], ecx
+    mov ecx, dword ptr [esp + 20]
+    mov dword ptr [eax + RENDER_PROBE_DATA + 936], ecx
+    mov ecx, dword ptr [esp + 28]
+    mov dword ptr [eax + RENDER_PROBE_DATA + 940], ecx
+    pop ecx
+1:  pop eax
+    popfd
+    jmp .Lorigin + (0x52b530 - PROBE_BASE)
+#endif
+    .org 0x1f90, 0xcc
+    cmp dword ptr [esp + 4], 1
+    je .Lupdate_guest_listener
+    jmp .Lorigin + (0x4a1830 - PROBE_BASE)
+    .org 0x1fb0, 0xcc
+.Ldrop_guest_listener:
+    mov byte ptr [GUEST_LISTENER + 0x38],0
+    mov dword ptr [GUEST_LISTENER+AUDIO_GENERATION],0
+    ret
+
+    .org 0x2000, 0xcc
+    cmp byte ptr [GUEST_LISTENER + 0x38], 0
+    je 1f
+    pushad
+    sub esp, 4
+    mov eax, esp
+    push eax
+    push GUEST_LISTENER
+    push edx
+    push 8
+    mov eax, SPATIAL_AUDIO_ENTRY
+    call eax
+    add esp, 16
+    fld dword ptr [esp]
+    add esp, 4
+    popad
+    jmp .Lorigin + (0x6b2c6c - PROBE_BASE)
+1:  fld dword ptr [0x2816928]
+    jmp .Lorigin + (0x6b2c6c - PROBE_BASE)
+
+    # These native loop callbacks already carry a seat. Pass the untouched
+    # caller arguments to the context manager only for the local guest.
+    .macro snapshot_callback offset, operation, native, seat_offset=4
+    .org \offset, 0xcc
+    cmp dword ptr [esp + \seat_offset], 1
+    jne 1f
+    call .Llocal_specops_split
+    test eax, eax
+    jz 1f
+    lea eax, [esp + 4]
+    push eax
+    push \operation
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp, 8
+    ret
+1:  jmp .Lorigin + (\native - PROBE_BASE)
+    .endm
+    snapshot_callback 0x2040, 11, 0x4662b0, 8
+    snapshot_callback 0x2080, 12, 0x42d370, 12
+    snapshot_callback 0x20c0, 13, 0x555e90
+    snapshot_callback 0x2100, 4, 0x468ff0
+    snapshot_callback 0x2140, 5, 0x474da0
+    snapshot_callback 0x2180, 6, 0x4236e0
+    snapshot_callback 0x21c0, 7, 0x531b80
+
+    .org 0x2200, 0xcc
+.Lrelease_native_hands:
+    pushfd
+    pushad
+    lea eax,[esp+40]
+    push eax
+    push 19
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp, 8
+    popad
+    popfd
+    cmp dword ptr [esp + 4], 1
+    je 1f
+    jmp .Lorigin + (0x464820 - PROBE_BASE)
+1:  ret
+
+    .org 0x2240, 0xcc
+.Lreset_level_context:
     pushfd
     pushad
     push 0
-    push 0
-    push ebx
-    push 5                               # mode 5: applyUniversal2DViewport
-    mov eax, AUDIO_HUD_ADDRESS
-    call eax
-    add esp, 16
+    push 3
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp, 8
     popad
     popfd
-.Lscrplace_done:
-    pop ebx
-    ret
+    jmp .Lorigin + (0x7371e0 - PROBE_BASE)
 
-    .org RENDER_ASPECT_ENTRY, 0xcc
-.Lrender_universal_aspect:
-    # Hooked at 0x67a0ae inside R_ConfigureRenderer: replace 3-way aspect snapping
-    # with exact display width/height ratio clamped to [0.75, 4.0] so ANY monitor aspect works!
-    fild dword ptr [esp + 0x10]
-    fidiv dword ptr [esp + 0x0c]
-    fld dword ptr [ASPECT_MIN_CONST]
-    fcomi st(0), st(1)
-    jb .Laspect_check_max
-    fstp st(1)
-    jmp .Laspect_store
-.Laspect_check_max:
-    fstp st(0)
-    fld dword ptr [ASPECT_MAX_CONST]
-    fcomi st(0), st(1)
-    ja .Laspect_pop_max
-    fstp st(1)
-    jmp .Laspect_store
-.Laspect_pop_max:
-    fstp st(0)
-.Laspect_store:
-    fstp dword ptr [esi + 0x14]
-    jmp .Lorigin + (0x67a0fa - PROBE_BASE)
-.Laspect_min_const:
-    .float 0.75
-.Laspect_max_const:
-    .float 4.0
-    .equ ASPECT_MIN_CONST, PROBE_BASE + .Laspect_min_const - .Lorigin
-    .equ ASPECT_MAX_CONST, PROBE_BASE + .Laspect_max_const - .Lorigin
-
-.Lsplit_setup_timing:
-    mov eax, dword ptr [0x176b540]       # com_maxfps
+    .org 0x2280, 0xcc
+.Linit_guest_scope:
+    pushfd
+    pushad
+    cmp esi, 1
+    jne 1f
+    call .Llocal_specops_split
     test eax, eax
-    jz .Lfps_ok
-    cmp dword ptr [SAVED_MAXFPS_VALID], 0
-    jne .Lzero_maxfps
-    mov ecx, dword ptr [eax + 0xc]
-    mov dword ptr [SAVED_MAXFPS], ecx
-    mov dword ptr [SAVED_MAXFPS_VALID], 1
-.Lzero_maxfps:
-    mov dword ptr [eax + 0xc], 0
-.Lfps_ok:
-    mov eax, dword ptr [0x1769f14]       # com_maxFrameTime
-    test eax, eax
-    jz .Lframetime_ok
-    cmp dword ptr [eax + 0xc], 125
-    jge .Lframetime_ok
-    mov dword ptr [eax + 0xc], 125
-.Lframetime_ok:
-    mov eax, dword ptr [0x12cfb70]       # g_singleplayerAntilag
-    test eax, eax
-    jz .Lantilag_ok
-    mov byte ptr [eax + 0xc], 0
-.Lantilag_ok:
+    jz 1f
+    push 0
+    push 8
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp, 8
+1:  popad
+    popfd
     ret
-
-.Loverlay_p2_aim:
-    cmp dword ptr [P2_CLIENT + 0x1070], 0
-    jbe .Loverlay_done
-    cmp dword ptr [0x1197d48 + 0x1d4], 0 # Do not override during scripted tagInfo link
-    jne .Loverlay_done
-    fld dword ptr [P2_CLIENT + 0x58]
-    fadd dword ptr [SERVER_STATE_P2 + 0x60]
-    fstp dword ptr [PREDICTED_STATE + 0x10c]
-    fld dword ptr [P2_CLIENT + 0x5c]
-    fadd dword ptr [SERVER_STATE_P2 + 0x64]
-    fstp dword ptr [PREDICTED_STATE + 0x110]
-.Loverlay_done:
+.Lend_init_scope:
+    mov dword ptr [PLAYER_CONTEXT_DATA + 0x388d4], 0
     ret
+    .org 0x22c0, 0xcc
+    call .Linit_guest_scope
+    mov eax, dword ptr [esp + 0x34]
+    mov ecx, dword ptr [0xa76130]
+    jmp .Lorigin + (0x4f3d98 - PROBE_BASE)
+    .org 0x22e0, 0xcc
+    call .Lend_init_scope
+    add ebp, 0x2660
+    jmp .Lorigin + (0x4f3f0a - PROBE_BASE)
+    .org 0x2300, 0xcc
+    call .Linit_guest_scope
+    imul eax, eax, 0x2298
+    jmp .Lorigin + (0x485725 - PROBE_BASE)
+    .org 0x2320, 0xcc
+    call .Lend_init_scope
+    add edi, 0x2660
+    jmp .Lorigin + (0x4857a1 - PROBE_BASE)
+    .org 0x2340, 0xcc
+    call .Linit_guest_scope
+    jmp .Lorigin + (0x52bf60 - PROBE_BASE)
+    .org 0x2360, 0xcc
+    call .Lend_init_scope
+    add edi, 0x2660
+    jmp .Lorigin + (0x4f4001 - PROBE_BASE)
+    snapshot_callback 0x2380, 10, 0x516310
+    .org 0x23c0, 0xcc
+    pushad
+    push 0
+    push 3
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp, 8
+    popad
+    cmp dword ptr [0x17bcec4], 0
+    jmp .Lorigin + (0x539517 - PROBE_BASE)
+    # Enter the stock entity projection with the same stack frame as 4B8E70.
+    # This tail updates the world entity and targeting after local simulation.
+    .org LOCAL_ENTITY_PROJECT_ENTRY, 0xcc
+    sub esp,12
+    push ebx
+    push ebp
+    push esi
+    push edi
+    jmp .Lorigin + (0x4b9030 - PROBE_BASE)
+
+    .org 0x2418, 0xcc
+.Llocal_pair_fps:
+    mov esi, dword ptr [edx + 0xc]     # requested com_maxfps
+    pushfd
+    test esi,esi
+    jle 1f
+    push eax
+    call .Lvalidated_guest_state
+    test eax,eax
+    jz 2f
+    cmp dword ptr [GUEST_READY],1
+    jne 2f
+    call .Lis_ui_active
+    test eax,eax
+    jnz 2f
+    add esi,esi                        # two render passes for one display frame
+2:  pop eax
+1:  popfd
+    fcom qword ptr [0x858660]          # original native clock limit still applies
+    jmp .Lorigin + (0x45865e - PROBE_BASE)
 #endif
 #endif

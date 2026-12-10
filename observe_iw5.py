@@ -9,7 +9,7 @@ import struct
 import time
 
 from build_input_test import (
-    CAMERA_STATE_SAVE_OFFSET, NATIVE_PLAYER_STATE_BYTES, align,
+    PLAYER_CONTEXT_MIN_OFFSET, align,
     CLIENT_BASE, CLIENT_OFFSET, CLIENT_STRIDE, CONNECTION_OFFSET, CONNECTION_STRIDE,
     EVENT_LOOP_START, INPUT_BASE, INPUT_STRIDE, INTERFACE_BASE, INTERFACE_OFFSET, INTERFACE_STRIDE,
     LOCAL_COUNT_IMMEDIATE, LOCAL_COUNT_INSTRUCTION, LOCAL_ENTITY_FREE_HEAD_OFFSET, LOCAL_ENTITY_POOL_OFFSET,
@@ -23,6 +23,7 @@ from build_input_test import (
     TARGET_STATE_OFFSET, VIEW_HISTORY_OFFSET, WORLD_VIEW_CALL, build_input_test,
 )
 from inspect_iw5 import inspect
+from iw5_player_bindings import CG, CONTEXT_SIZE
 
 
 IMAGE_BASE = 0x400000
@@ -126,11 +127,15 @@ def lifecycle_key(snapshot):
 
 def observe_views(read, base, resolve_split_views=False, composite_views=False, specops_menu=False):
     data = base + RENDER_PROBE_DATA_OFFSET
-    trace_size = 788 if composite_views else 108 if resolve_split_views else 36
+    trace_size = 984 if composite_views else 108 if resolve_split_views else 36
     before = read(data, trace_size)
+    context = base + (max(PLAYER_CONTEXT_MIN_OFFSET, align(MENU_DATA_OFFSET + MENU_STORAGE_SIZE, 16))
+                      if specops_menu else PLAYER_CONTEXT_MIN_OFFSET)
     views = []
     for slot in range(2):
         address = base + RENDER_PROBE_BUFFER_OFFSET + slot * RENDER_PROBE_VIEW_STRIDE
+        if composite_views:
+            address = 0x98F948 if slot == 0 else context + 0x98F948 - CG
         rectangle = read(address, 0x48)
         views.append({
             "viewport": list(struct.unpack_from("<4i", rectangle)),
@@ -186,9 +191,17 @@ def observe_views(read, base, resolve_split_views=False, composite_views=False, 
                 "third_person": third_p,
             })
         result["vm_diag"] = vm_slots
-        reloc_mask, reloc_count, reloc_slot, reloc_x, reloc_y, reloc_z = struct.unpack_from("<3I3f", before, 688)
+        # Capture builds count both the native visibility gate and the draw.
+        # A non-null DObj alone gives no evidence that the renderer received it.
+        submissions = []
+        for offset in (920, 952):
+            visited, enabled, submitted, obj, pose, flags = struct.unpack_from("<6I", before, offset)
+            submissions.append({"visited": visited, "enabled": enabled, "submitted": submitted,
+                                "object": hex(obj), "pose": hex(pose), "flags": hex(flags)})
+        result["weapon_submissions"] = submissions
+        reloc_mask, reloc_count, reloc_slot, reloc_x, reloc_y, reloc_z = struct.unpack_from("<3I3f", before, 800)
         p2_ent_flags = struct.unpack("<I", read(0x9AC1A4 + 0x17C, 4))[0]
-        p2_client_dobj = struct.unpack("<H", read(0x17BBEC0 + 2, 2))[0]
+        p2_client_dobj = struct.unpack("<H", read(context + CONTEXT_SIZE + 2, 2))[0]
         p2_takedamage = read(0x1197D48 + 0x125, 1)[0]
         p2_health = struct.unpack("<i", read(0x1197D48 + 0x150, 4))[0]
         result["spawn_state"] = {
@@ -201,17 +214,14 @@ def observe_views(read, base, resolve_split_views=False, composite_views=False, 
             "p2_takedamage": p2_takedamage,
             "p2_health": p2_health,
         }
-        camera_offset = (max(CAMERA_STATE_SAVE_OFFSET, align(MENU_DATA_OFFSET + MENU_STORAGE_SIZE, 16))
-                         if specops_menu else CAMERA_STATE_SAVE_OFFSET)
-        guest_snapshot = base + camera_offset + NATIVE_PLAYER_STATE_BYTES
-        ready, displayed_time, distance, hit = struct.unpack(
-            "<IIfI", read(guest_snapshot + NATIVE_PLAYER_STATE_BYTES + 0x5f0, 16))
+        guest_snapshot = context + 0x984B88 - CG
+        ready, = struct.unpack("<I", read(context + 0x388D8, 4))
+        distance, hit = struct.unpack_from("<fI", before, 912)
         if ready:
             guest_state = read(guest_snapshot, 0x118)
             result["guest_snapshot"] = {
                 "client_number": struct.unpack_from("<I", guest_state, 0x104)[0],
                 "command_time": struct.unpack_from("<I", guest_state)[0],
-                "rendered_command_time": displayed_time,
                 "forward_trace": {"distance": distance, "hit_entity": hit}
                 if distance or hit else None,
                 "origin": list(struct.unpack_from("<3f", guest_state, 0x1C)),
@@ -221,7 +231,7 @@ def observe_views(read, base, resolve_split_views=False, composite_views=False, 
             listener = read(0x28168F8, 0x3C)
             result["sound_listener"] = {
                 "primary_updates": first,
-                "guest_frames_skipped": second,
+                "guest_updates": second,
                 "active": bool(listener[0x38]),
                 "owner": struct.unpack_from("<I", listener, 0x34)[0],
                 "origin": list(struct.unpack_from("<3f", listener)),

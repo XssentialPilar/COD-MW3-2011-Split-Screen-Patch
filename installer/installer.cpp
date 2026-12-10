@@ -29,18 +29,12 @@ static const int RES_PAYLOAD_ID = 101;
 struct PayloadHeader {
     uint32_t magic;
     uint32_t version;
-    uint32_t entry_count;
-    uint32_t reserved;
+    uint32_t stock_size;
+    uint32_t patched_size;
+    uint8_t stock_sha256[32];
+    uint8_t patched_sha256[32];
 };
-
-struct PayloadEntry {
-    char rel_path[64];
-    uint32_t flags;       // bit 0 = core exe (iw5sp.exe), bit 1 = asset (splash/logo)
-    uint32_t raw_size;
-    uint32_t comp_size;
-    uint32_t data_offset;
-    uint8_t sha256[32];
-};
+static_assert(sizeof(PayloadHeader) == 80, "Packed delta header");
 
 // ============================================================================
 // Control IDs & Custom Messages
@@ -86,16 +80,6 @@ static void wstr_cat(wchar_t* dst, size_t cap, const wchar_t* src) {
     size_t len = (size_t)lstrlenW(dst);
     if (len >= cap) return;
     wstr_copy(dst + len, cap - len, src);
-}
-
-static void ascii_to_wstr(wchar_t* dst, size_t cap, const char* src) {
-    if (!cap) return;
-    size_t i = 0;
-    while (src && src[i] && i + 1 < cap) {
-        dst[i] = (wchar_t)(unsigned char)src[i];
-        ++i;
-    }
-    dst[i] = 0;
 }
 
 static void path_join(wchar_t* out, size_t cap, const wchar_t* base, const wchar_t* child) {
@@ -357,8 +341,8 @@ static bool register_uninstaller(const wchar_t* target_dir, const wchar_t* unins
     wstr_cat(cmd, MAX_PATH * 3, target_dir);
     wstr_cat(cmd, MAX_PATH * 3, L"\"");
 
-    set_sz(L"DisplayName", L"MW3 Native Split Screen (v0.3.0-prealpha)");
-    set_sz(L"DisplayVersion", L"0.3.0-prealpha");
+    set_sz(L"DisplayName", L"MW3 Native Split Screen (v0.2.1)");
+    set_sz(L"DisplayVersion", L"0.2.1");
     set_sz(L"Publisher", L"MW3 Native Split Screen Project");
     set_sz(L"InstallLocation", target_dir);
     set_sz(L"UninstallString", cmd);
@@ -370,122 +354,98 @@ static bool register_uninstaller(const wchar_t* target_dir, const wchar_t* unins
     return true;
 }
 
-static bool perform_install(HWND hWnd, const wchar_t* target_dir, bool replace_exe, bool replace_assets,
+// Both writes are staged on the destination volume. A backup is published
+// only after reading and checking the complete stock executable.
+static bool publish_bytes(const wchar_t* directory, const wchar_t* destination,
+                          const uint8_t* bytes, DWORD size, bool replace) {
+    wchar_t temporary[MAX_PATH];
+    if (!GetTempFileNameW(directory, L"m3s", 0, temporary)) return false;
+    DWORD flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
+    bool ok = write_all_file(temporary, bytes, size) && MoveFileExW(temporary, destination, flags);
+    if (!ok) DeleteFileW(temporary);
+    return ok;
+}
+
+static bool read_stock(const wchar_t* path, uint8_t* buffer, const PayloadHeader& header) {
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD high = 0, count = 0;
+    bool ok = GetFileSize(file, &high) == header.stock_size && high == 0 &&
+              ReadFile(file, buffer, header.stock_size, &count, nullptr) && count == header.stock_size;
+    CloseHandle(file);
+    if (!ok) return false;
+    uint8_t hash[32];
+    sha256_compute(buffer, count, hash);
+    return mem_eq(hash, header.stock_sha256, sizeof(hash));
+}
+
+static bool install_delta(HWND window, const wchar_t* target, const wchar_t* backup_dir) {
+    HRSRC resource = FindResourceW(g_app.hInst, MAKEINTRESOURCEW(RES_PAYLOAD_ID), RT_RCDATA);
+    if (!resource) return false;
+    const DWORD size = SizeofResource(g_app.hInst, resource);
+    const auto* bytes = static_cast<const uint8_t*>(LockResource(LoadResource(g_app.hInst, resource)));
+    if (!bytes || size <= sizeof(PayloadHeader)) return false;
+    const auto& header = *reinterpret_cast<const PayloadHeader*>(bytes);
+    if (header.magic != PAYLOAD_MAGIC || header.version != 2 || !header.stock_size ||
+        header.patched_size < header.stock_size) return false;
+    auto* stock = static_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), 0, header.stock_size));
+    auto* result = static_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), 0, header.patched_size));
+    wchar_t dest[MAX_PATH * 2], backup[MAX_PATH * 2];
+    path_join(dest, MAX_PATH * 2, target, L"iw5sp.exe");
+    path_join(backup, MAX_PATH * 2, backup_dir, L"iw5sp.exe");
+    bool have_backup = file_exists(backup);
+    size_t count = 0;
+    bool ok = stock && result && read_stock(have_backup ? backup : dest, stock, header) &&
+              inflate_raw(bytes + sizeof(header), size - sizeof(header), result, header.patched_size, &count) &&
+              count == header.patched_size;
+    if (ok) {
+        for (DWORD i = 0; i < header.stock_size; ++i) result[i] ^= stock[i];
+        uint8_t hash[32];
+        sha256_compute(result, count, hash);
+        ok = mem_eq(hash, header.patched_sha256, sizeof(hash));
+    }
+    if (ok) {
+        post_log(window, L().log_verify_ok);
+        ok = have_backup || publish_bytes(backup_dir, backup, stock, header.stock_size, false);
+        if (ok) {
+            post_log(window, have_backup ? L().log_backup_keep : L().log_backup_ok);
+            ok = publish_bytes(target, dest, result, header.patched_size, true);
+        }
+    }
+    if (result) HeapFree(GetProcessHeap(), 0, result);
+    if (stock) HeapFree(GetProcessHeap(), 0, stock);
+    return ok;
+}
+
+static bool perform_install(HWND hWnd, const wchar_t* target_dir, bool replace_exe, bool restore_assets,
                             bool sc_game, bool sc_desktop, bool reg_uninst) {
     const LangStrings& tr = L();
     post_log(hWnd, tr.log_start);
     post_prog(hWnd, 5);
-
-    if (!dir_exists(target_dir)) {
-        if (!CreateDirectoryW(target_dir, nullptr)) {
-            post_log(hWnd, tr.log_error);
-            return false;
-        }
-    }
-
-    // Load embedded payload resource
-    HRSRC hRes = FindResourceW(g_app.hInst, MAKEINTRESOURCEW(RES_PAYLOAD_ID), RT_RCDATA);
-    if (!hRes) { post_log(hWnd, tr.log_error); return false; }
-    HGLOBAL hMem = LoadResource(g_app.hInst, hRes);
-    if (!hMem) { post_log(hWnd, tr.log_error); return false; }
-    DWORD res_size = SizeofResource(g_app.hInst, hRes);
-    const uint8_t* blob = (const uint8_t*)LockResource(hMem);
-    if (!blob || res_size < sizeof(PayloadHeader)) { post_log(hWnd, tr.log_error); return false; }
-
-    const PayloadHeader* hdr = (const PayloadHeader*)blob;
-    if (hdr->magic != PAYLOAD_MAGIC || hdr->entry_count == 0 ||
-        sizeof(PayloadHeader) + hdr->entry_count * sizeof(PayloadEntry) > res_size) {
+    wchar_t backup_dir[MAX_PATH * 2];
+    path_join(backup_dir, MAX_PATH * 2, target_dir, L"mw3_splitscreen_backup");
+    if (!dir_exists(target_dir) || (!dir_exists(backup_dir) && !CreateDirectoryW(backup_dir, nullptr))) {
         post_log(hWnd, tr.log_error);
         return false;
     }
-
-    // Create backup directory
-    wchar_t backup_dir[MAX_PATH * 2];
-    path_join(backup_dir, MAX_PATH * 2, target_dir, L"mw3_splitscreen_backup");
-    CreateDirectoryW(backup_dir, nullptr);
-
-    const PayloadEntry* entries = (const PayloadEntry*)(blob + sizeof(PayloadHeader));
-    for (uint32_t i = 0; i < hdr->entry_count; ++i) {
-        const PayloadEntry& e = entries[i];
-        bool is_core = (e.flags & 1u) != 0;
-        bool is_asset = (e.flags & 2u) != 0;
-
-        wchar_t rel_w[128];
-        ascii_to_wstr(rel_w, 128, e.rel_path);
-        wchar_t dest_path[MAX_PATH * 2];
-        path_join(dest_path, MAX_PATH * 2, target_dir, rel_w);
-
-        if (is_core && !replace_exe) continue;
-        if (is_asset && !replace_assets && file_exists(dest_path)) continue;
-
-        // Back up original file once (never overwrite an existing original backup)
-        wchar_t bak_path[MAX_PATH * 2];
-        path_join(bak_path, MAX_PATH * 2, backup_dir, rel_w);
-        if (file_exists(dest_path)) {
-            if (!file_exists(bak_path)) {
-                if (!CopyFileW(dest_path, bak_path, FALSE)) {
-                    post_log(hWnd, tr.log_error);
-                    return false;
-                }
-                post_log(hWnd, tr.log_backup_ok);
-            } else {
-                post_log(hWnd, tr.log_backup_keep);
+    if (restore_assets) {
+        const wchar_t* assets[] = {L"splash.bmp", L"logo.bmp"};
+        for (const wchar_t* name : assets) {
+            wchar_t dest[MAX_PATH * 2], backup[MAX_PATH * 2];
+            path_join(dest, MAX_PATH * 2, target_dir, name);
+            path_join(backup, MAX_PATH * 2, backup_dir, name);
+            if (!file_exists(dest) && !CopyFileW(backup, dest, TRUE)) {
+                post_log(hWnd, name);
+                post_log(hWnd, tr.log_error);
+                return false;
             }
         }
-
-        // Decompress raw deflate payload
-        if (e.data_offset + e.comp_size > res_size || e.raw_size == 0) {
-            post_log(hWnd, tr.log_error);
-            return false;
-        }
-        uint8_t* raw_buf = (uint8_t*)HeapAlloc(GetProcessHeap(), 0, e.raw_size);
-        if (!raw_buf) { post_log(hWnd, tr.log_error); return false; }
-
-        size_t out_len = 0;
-        bool inf_ok = inflate_raw(blob + e.data_offset, e.comp_size, raw_buf, e.raw_size, &out_len);
-        if (!inf_ok || out_len != e.raw_size) {
-            HeapFree(GetProcessHeap(), 0, raw_buf);
-            post_log(hWnd, tr.log_error);
-            return false;
-        }
-
-        // Verify SHA-256 integrity
-        uint8_t digest[32];
-        sha256_compute(raw_buf, e.raw_size, digest);
-        if (!mem_eq(digest, e.sha256, 32)) {
-            HeapFree(GetProcessHeap(), 0, raw_buf);
-            post_log(hWnd, tr.log_error);
-            return false;
-        }
-        post_log(hWnd, tr.log_verify_ok);
-
-        // Write atomically via temp file + MoveFileExW
-        wchar_t tmp_path[MAX_PATH * 2];
-        wstr_copy(tmp_path, MAX_PATH * 2, dest_path);
-        wstr_cat(tmp_path, MAX_PATH * 2, L".mw3ss.tmp");
-        if (!write_all_file(tmp_path, raw_buf, e.raw_size)) {
-            HeapFree(GetProcessHeap(), 0, raw_buf);
-            post_log(hWnd, tr.log_error);
-            return false;
-        }
-        HeapFree(GetProcessHeap(), 0, raw_buf);
-
-        SetFileAttributesW(dest_path, FILE_ATTRIBUTE_NORMAL);
-        if (!MoveFileExW(tmp_path, dest_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            DeleteFileW(tmp_path);
-            post_log(hWnd, tr.log_error);
-            return false;
-        }
-
-        wchar_t line[MAX_PATH * 2];
-        wstr_copy(line, MAX_PATH * 2, tr.log_extract_ok);
-        wstr_cat(line, MAX_PATH * 2, L" (");
-        wstr_cat(line, MAX_PATH * 2, rel_w);
-        wstr_cat(line, MAX_PATH * 2, L")");
-        post_log(hWnd, line);
-
-        post_prog(hWnd, 20 + (int)((i + 1) * 55 / hdr->entry_count));
     }
+    if (replace_exe && !install_delta(hWnd, target_dir, backup_dir)) {
+        post_log(hWnd, tr.log_error);
+        return false;
+    }
+    post_prog(hWnd, 75);
 
     // Create shortcuts
     wchar_t iw5_exe[MAX_PATH * 2];

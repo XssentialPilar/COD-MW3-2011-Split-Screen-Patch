@@ -10,7 +10,8 @@ import tempfile
 
 import pefile
 
-from inspect_iw5 import BUILDS, client_references
+from inspect_iw5 import BUILDS, CLIENT_REGIONS, client_references
+import iw5_player_bindings as player_bindings
 
 
 INPUT_BASE = 0xA98AD8
@@ -89,7 +90,7 @@ SCRPLACE_EPILOGUE_ENTRY = 0x1E10
 RENDER_ASPECT_ENTRY = 0x1E70
 NATIVE_SOUND_LISTENER = 0x42C8F7
 NATIVE_CALC_FOV_TAN = 0x5748CD
-NATIVE_SNAPSHOT_PLAYER_FILTER = 0x6528C7
+NATIVE_SNAPSHOT_PLAYER_FILTER = 0x6528C7  # Stock filter excludes all locally projected players.
 NATIVE_CLIENT_SPAWN_SELECT = 0x43C192
 NATIVE_CLIENT_END_FRAME = 0x52EFA0
 NATIVE_WM_KEYDOWN_MAPKEY = 0x401D55
@@ -105,12 +106,11 @@ NATIVE_SND_STOP_OLDEST = 0x6B23B7
 NATIVE_SND_RESET_LISTENER = 0x48F0F0
 NATIVE_SCRPLACE_EPILOGUE = 0x583F62
 NATIVE_RENDER_ASPECT = 0x67A0AE
-CAMERA_STATE_SAVE_OFFSET = 0x43000
-NATIVE_PLAYER_STATE_BYTES = 0xAD54
-GUEST_VIEW_STATE_BYTES = 0x600
+PLAYER_CONTEXT_MIN_OFFSET = 0x43000
 PRIMARY_PREDICTION_ENTRY = 0x1000
 PRIMARY_POST_PREDICTION_ENTRY = 0x10A0
-SPLIT_COMPOSITOR_ENTRY = 0x2400
+LOCAL_ENTITY_PROJECT_ENTRY = 0x2400
+SPLIT_COMPOSITOR_ENTRY = 0x2450
 WORLD_FRAME_RESET = 0x47C695
 RENDER_TARGET_SHUTDOWN = 0x67A560
 WORLD_PRESENT_BUFFER = 0x691EE2
@@ -252,9 +252,9 @@ def assemble_command_probe(code_address, p2_connection_state, p2_client, pulse_a
                            render_probe_data=0, shared_render_context=False, resolve_split_views=False,
                            capture_split_frames=False, independent_input_probe=False, native_view_partition=False,
                            alternate_views=False, composite_views=False,
-                           camera_save_offset=CAMERA_STATE_SAVE_OFFSET,
                            guest_input_address=0, menu_data_address=0, spawn_select_address=0,
-                           audio_hud_address=0):
+                           audio_hud_address=0, context_address=0, context_data=0,
+                           spatial_address=0, spatial_data=0, hud_data=0, scene_address=0):
     source = Path(__file__).with_name("second_player_command_probe.S")
     with tempfile.NamedTemporaryFile(suffix=".obj", delete=False) as temporary:
         target = Path(temporary.name)
@@ -308,13 +308,17 @@ def assemble_command_probe(code_address, p2_connection_state, p2_client, pulse_a
             f"-DSURVIVAL_BODY_ENTRY={SURVIVAL_BODY_ENTRY:#x}",
             f"-DPRIMARY_PREDICTION_ENTRY={PRIMARY_PREDICTION_ENTRY:#x}",
             f"-DPRIMARY_POST_PREDICTION_ENTRY={PRIMARY_POST_PREDICTION_ENTRY:#x}",
-            f"-DCAMERA_STATE_SAVE_DELTA={camera_save_offset - RENDER_PROBE_DATA_OFFSET:#x}",
             f"-DGUEST_INPUT_ADDRESS={guest_input_address:#x}",
             f"-DMENU_DATA_ADDRESS={menu_data_address:#x}",
             f"-DSPAWN_SELECT_ADDRESS={spawn_select_address:#x}",
             f"-DAUDIO_HUD_ADDRESS={audio_hud_address:#x}",
-            f"-DNATIVE_PLAYER_STATE_BYTES={NATIVE_PLAYER_STATE_BYTES:#x}",
-            f"-DGUEST_VIEW_STATE_BYTES={GUEST_VIEW_STATE_BYTES:#x}",
+            f"-DPLAYER_CONTEXT_ENTRY={context_address:#x}",
+            f"-DLOCAL_SCENE_ENTRY={scene_address:#x}",
+            f"-DLOCAL_ENTITY_PROJECT_ENTRY={LOCAL_ENTITY_PROJECT_ENTRY:#x}",
+            f"-DPLAYER_CONTEXT_DATA={context_data:#x}",
+            f"-DSPATIAL_AUDIO_ENTRY={spatial_address:#x}",
+            f"-DSPATIAL_AUDIO_DATA={spatial_data:#x}",
+            f"-DHUD_DATA={hud_data:#x}",
             f"-DRENDER_PROBE_BUFFER_DELTA={RENDER_PROBE_BUFFER_OFFSET - RENDER_PROBE_DATA_OFFSET:#x}",
             f"-DRENDER_PROBE_VIEW_STRIDE={RENDER_PROBE_VIEW_STRIDE:#x}",
             f"-DP1_CONNECTION_STATE={p2_connection_state - CONNECTION_STRIDE:#x}",
@@ -338,7 +342,7 @@ def assemble_command_probe(code_address, p2_connection_state, p2_client, pulse_a
     raise ValueError("The command probe has no .text section")
 
 
-def assemble_native_component(code_address, source_name, entry_name):
+def assemble_native_component(code_address, source_name, entry_name, defines=()):
     source = Path(__file__).with_name(source_name)
     with tempfile.TemporaryDirectory(prefix="iw5-native-build-") as temporary:
         temp = Path(temporary)
@@ -358,7 +362,7 @@ def assemble_native_component(code_address, source_name, entry_name):
             "clang++", "--target=i686-unknown-none-elf", "-march=i686", "-mno-sse", "-mno-sse2",
             "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-pic",
             "-fno-exceptions", "-fno-rtti", "-fno-stack-protector", "-fms-extensions", "-fshort-wchar",
-            "-c", str(source), "-o", str(code),
+            *defines, "-c", str(source), "-o", str(code),
         ], check=True)
         subprocess.run(["ld.lld.exe", "-m", "elf_i386", "--oformat=binary", "-T", str(script),
                         str(code), "-o", str(output)], check=True)
@@ -395,6 +399,7 @@ def assemble_menu_probe(code_address, data_address, guest_input_address=0,
                 f"-DGUEST_INPUT_ADDRESS={guest_input_address:#x}",
                 f"-DGUEST_INPUT_STATE_ADDRESS={guest_input_state_address:#x}",
                 f"-DP1_KEYCATCHERS_ADDRESS={p1_keycatchers_address:#x}",
+                f"-DGUEST_RECEIVED_SEQUENCE={p1_keycatchers_address - CONNECTION_OFFSET + QUEUE_OFFSET + QUEUE_STRIDE + 0x2010:#x}",
             ])
         subprocess.run([
             "clang++", "--target=i686-unknown-none-elf", "-march=i686", "-mno-sse", "-mno-sse2",
@@ -403,7 +408,7 @@ def assemble_menu_probe(code_address, data_address, guest_input_address=0,
             f"-DMENU_DATA_ADDRESS={data_address:#x}", *extra_defs,
             "-c", str(sources / "specops_menu_probe.cpp"), "-o", str(code),
         ], check=True)
-        subprocess.run(["clang++", "--target=i686-unknown-none-elf", "-c",
+        subprocess.run(["clang++", "--target=i686-unknown-none-elf", *extra_defs, "-c",
                         str(sources / "specops_menu_entry.S"), "-o", str(entry)], check=True)
         subprocess.run(["ld.lld.exe", "-m", "elf_i386", "--oformat=binary", "-T", str(script),
                         str(entry), str(code), "-o", str(output)], check=True)
@@ -523,7 +528,8 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
 
     staged = bytearray(original)
     new_input = opt.ImageBase + section_start
-    decoded = list(client_references(stock))
+    regions_to_decode = CLIENT_REGIONS + (player_bindings.REGIONS if composite_views else ())
+    decoded = list(client_references(stock, regions_to_decode))
     regions = [INPUT_REGION]
     if include_queue:
         regions.append(QUEUE_REGION)
@@ -597,10 +603,20 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
         if MENU_DATA_OFFSET < virtual_size:
             raise ValueError("Menu data overlaps relocated player or camera data")
         virtual_size = MENU_DATA_OFFSET + MENU_STORAGE_SIZE
-    camera_save_offset = CAMERA_STATE_SAVE_OFFSET
+    context_data = 0
+    spatial_data = 0
+    hud_data = 0
     if composite_views:
-        camera_save_offset = max(camera_save_offset, align(virtual_size, 16))
-        virtual_size = camera_save_offset + 2 * NATIVE_PLAYER_STATE_BYTES + GUEST_VIEW_STATE_BYTES
+        context_offset = max(PLAYER_CONTEXT_MIN_OFFSET, align(virtual_size, 16))
+        context_data = new_input + context_offset
+        virtual_size = context_offset + player_bindings.CONTEXT_SIZE + player_bindings.HANDLE_MAP_SIZE
+        spatial_data = new_input + align(virtual_size,16)
+        audio_layout = Path(__file__).with_name("split_audio_layout.h").read_text()
+        audio_bytes = int(next(line.split()[-1] for line in audio_layout.splitlines()
+                               if line.startswith("#define AUDIO_STORAGE_BYTES ")))
+        virtual_size = spatial_data - new_input + audio_bytes
+        hud_data = new_input + virtual_size
+        virtual_size += 440
     if resolve_split_views:
         # Native model commands reserve space in two adjacent scratch arrays.
         # Two views can reserve more than either array holds. Keep the allocator
@@ -652,6 +668,9 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
         guest_input_address = 0
         spawn_select_address = 0
         audio_hud_address = 0
+        context_address = 0
+        spatial_address = 0
+        scene_address = 0
         if composite_views:
             compositor = assemble_native_component(code_va + SPLIT_COMPOSITOR_ENTRY,
                                                    "split_view_present.cpp", "compose_split_view")
@@ -666,16 +685,35 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
             audio_hud_offset = align(spawn_select_offset + len(spawn_select), 16)
             audio_hud_address = code_va + audio_hud_offset
             audio_hud = assemble_native_component(audio_hud_address,
-                                                  "split_audio_hud.cpp", "handle_audio_hud")
+                                                  "split_hud_placement.cpp", "split_hud",
+                                                  (f"-DHUD_DATA={hud_data:#x}",))
+            context_offset = align(audio_hud_offset + len(audio_hud), 16)
+            context_address = code_va + context_offset
+            context = assemble_native_component(context_address, "split_player_context.cpp",
+                                                "split_player_context",
+                                                (f"-DPLAYER_CONTEXT_DATA={context_data:#x}",
+                                                 f"-DLOCAL_ENTITY_PROJECT={code_va + LOCAL_ENTITY_PROJECT_ENTRY:#x}"))
+            spatial_offset = align(context_offset + len(context),16)
+            spatial_address = code_va + spatial_offset
+            spatial = assemble_native_component(spatial_address, "split_spatial_audio.cpp", "spatial_audio",
+                                                (f"-DSPATIAL_AUDIO_DATA={spatial_data:#x}",))
+            scene_offset = align(spatial_offset + len(spatial), 16)
+            scene_address = code_va + scene_offset
+            scene = assemble_native_component(scene_address, "split_local_scene.cpp", "submit_local_scene",
+                (f"-DVIEW_STORAGE={new_input + RENDER_PROBE_BUFFER_OFFSET:#x}",
+                 f"-DVIEW_STRIDE={RENDER_PROBE_VIEW_STRIDE:#x}",
+                 f"-DTRACE_LOCAL_SCENE={int(capture_split_frames or independent_input_probe)}",
+                 f"-DVIEW_COUNTS={render_data + 984:#x}"))
         if second_command_probe:
             connection = new_input + CONNECTION_OFFSET + CONNECTION_STRIDE + 8
             client = new_input + CLIENT_OFFSET + CLIENT_STRIDE
             code = assemble_command_probe(code_va, connection, client, pulse_after_spawn, render_data,
                                           shared_render_context, resolve_split_views, capture_split_frames,
                                           independent_input_probe, native_view_partition, alternate_views,
-                                          composite_views, camera_save_offset, guest_input_address,
+                                          composite_views, guest_input_address,
                                           new_input + MENU_DATA_OFFSET if specops_menu else 0,
-                                          spawn_select_address, audio_hud_address)
+                                          spawn_select_address, audio_hud_address, context_address, context_data,
+                                          spatial_address, spatial_data, hud_data, scene_address)
         if composite_views:
             if len(code) > SPLIT_COMPOSITOR_ENTRY:
                 raise ValueError("The command probe overlaps the compositor")
@@ -687,6 +725,23 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
             code += spawn_select
             code += b"\xCC" * (audio_hud_offset - len(code))
             code += audio_hud
+            code += b"\xCC" * (context_offset - len(code))
+            code += context
+            code += b"\xCC" * (spatial_offset - len(code))
+            code += spatial
+            code += b"\xCC" * (scene_offset - len(code))
+            code += scene
+            routes_offset = align(len(code), 16)
+            routes_address = code_va + routes_offset
+            code += b"\xCC" * (routes_offset - len(code))
+            code += assemble_native_component(routes_address, "split_audio_events.S", "split_audio_routes",
+                                              (f"-DAUDIO_ROUTES_BASE={routes_address:#x}",
+                                               f"-DSPATIAL_AUDIO_ENTRY={spatial_address:#x}",
+                                               f"-DSPATIAL_AUDIO_DATA={spatial_data:#x}",
+                                               f"-DPLAYER_CONTEXT_DATA={context_data:#x}",
+                                               "-Wno-unused-command-line-argument"))
+            code = bytearray(code)
+            player_bindings.bind_player_contexts(pe, staged, decoded, context_data, code_va, code, context_address)
         if specops_menu:
             menu_offset = align(len(code), 16)
             menu_address = code_va + menu_offset
@@ -698,6 +753,19 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 (render_data + 560) if render_data else 0,
                 new_input + CONNECTION_OFFSET,
             )
+            if composite_views:
+                for site, original, entry in (
+                    (0x4DDAD5, 0x4B4FF0, 0xE0), (0x4DEB8C, 0x56D4F0, 0xF0),
+                    (0x56C1BD, 0x414B50, 0x60), (0x56C297, 0x488FB0, 0x80),
+                    (0x56E5C0, 0x52BF60, 0xA0), (0x56C307, 0x4AB920, 0xB0),
+                    *((site, 0x457C90, 0xD0) for site in (
+                        0x61AF38, 0x61CC28, 0x56C16F, 0x56C206, 0x56C241, 0x56C2AE, 0x56C31E)),
+                ):
+                    rva = site - opt.ImageBase
+                    if pe.get_data(rva,5) != b"\xe8" + struct.pack("<i",original-site-5):
+                        raise ValueError(f"Unexpected script menu call at {site:#x}")
+                    pos = pe.get_offset_from_rva(rva)+1
+                    struct.pack_into("<i",staged,pos,menu_address+entry-site-5)
             menu_rva = MENU_OPEN - opt.ImageBase
             if pe.get_data(menu_rva, 7) != bytes.fromhex("51 53 55 56 33 ED 57"):
                 raise ValueError("The original menu-open entry could not be verified")
@@ -765,12 +833,34 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
             builtin_pointer = pe.get_offset_from_rva(builtin_rva + 4)
             struct.pack_into("<I", staged, builtin_pointer, code_va + SCRIPT_SPLIT_SCREEN_ENTRY)
             for site, stock_instruction, entry in (
+                (0x4B249D, "E8 5E 7F 00 00", 0x1EC0),
+                (0x4B24F4, "E8 C7 34 00 00", 0x1EE0),
+                (0x5B63DD, "E8 1E 40 F0 FF", 0x1EC0),
+                (0x5B660F, "E8 AC F3 EF FF", 0x1EE0),
+                (0x5CC3EC, "E8 BF 9E E9 FF", 0x2040), # first-person hand archive
+                (0x5CCD82, "E8 E9 05 E6 FF", 0x2080), # restore hands of archive owner
+                (0x539B63, "E8 28 C3 01 00", 0x20C0), # client state archive
+                (0x51B45E, "E8 8D DB F4 FF", 0x2100), # per-seat snapshot update
+                (0x5304C3, "E8 28 8B F3 FF", 0x2100),
+                (0x48C805, "E8 96 85 FE FF", 0x2140), # first world snapshot
+                (0x530515, "E8 C6 31 EF FF", 0x2180), # end of snapshot
+                (0x57F75F, "E8 1C 24 FB FF", 0x21C0), # seat frame and event history
+                (0x52DF27, "E8 F4 68 F3 FF", 0x2200), # viewmodel teardown
+                (0x538064, "E8 B7 C7 F2 FF", 0x2200),
+                (0x4F3D09, "E8 D2 34 24 00", 0x2240), # cg level reset
+                (0x4F3F55, "E8 B6 23 02 00", 0x2380),
+                (0x4F3FCE, "E8 8D 7F 03 00", 0x2340),
                 (NATIVE_GAME_FRAME, "E8 F4 FD FF FF", CAMERA_SCOPE_ENTRY),
                 (NATIVE_CAMERA_STATE_LOAD, "A1 90 4C 98 00", CAMERA_SELECT_ENTRY),
+                (0x42C3AE, "A1 A0 50 98 00", 0xC70), # per-seat shellshock update
+                (0x42C409, "D9 EE 83 C4 10", 0xCB8), # return to the shared frame
+                (0x42C387, "E8 C4 44 08 00", 0x1DA0), # previous seat's visibility origin
+                (0x42C87F, "E8 AC 8F 14 00", 0x1DD0), # camera of the submitting local player
                 (NATIVE_SCENE_VIEWER, "E8 72 6E 13 00", CAMERA_VIEWER_ENTRY),
                 (NATIVE_ACTOR_VIEWER, "E8 BA 04 06 00", CAMERA_VIEWER_ENTRY),
                 (NATIVE_SCENE_EFFECTS, "E8 FD E8 0C 00", CAMERA_EFFECTS_ENTRY),
                 (NATIVE_SOUND_LISTENER, "E8 34 4F 07 00", CAMERA_LISTENER_ENTRY),
+                (0x571025, "E8 06 08 F3 FF", 0x1F90),
                 (NATIVE_CALC_FOV_TAN, "E8 CE 05 FA FF", CAMERA_FOV_ENTRY),
                 (NATIVE_CLIENT_SPAWN_SELECT, "E8 39 A9 02 00", CLIENT_SPAWN_POINT_ENTRY),
                 (NATIVE_CLIENT_END_FRAME, "E8 7B CB F2 FF", CLIENT_END_FRAME_ENTRY),
@@ -781,6 +871,8 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 (NATIVE_SND_START_ALIAS_DIST, "E8 E1 08 D9 FF", SND_NEAREST_DIST_ENTRY),
                 (0x54C5FC, "E8 5F F3 01 00", PRIMARY_PREDICTION_ENTRY),
                 (0x4C3044, "E8 27 5E FF FF", PRIMARY_POST_PREDICTION_ENTRY),
+                *(((0x4C7470, "E8 8B 73 FB FF", 0x1F00),
+                   (0x47EB07, "E8 24 CA 0A 00", 0x1F40)) if capture_split_frames else ()),
             ):
                 original_instruction = bytes.fromhex(stock_instruction)
                 rva = site - opt.ImageBase
@@ -790,6 +882,53 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 opcode = b"\xE8" if original_instruction[0] == 0xE8 else b"\xE9"
                 jump = code_va + entry - (site + 5)
                 staged[offset:offset + 5] = opcode + struct.pack("<i", jump)
+            # Inline adapters replay whole verified native instructions.
+            for site, stock_hex, entry in (
+                (0x458655, "8B 72 0C DC 15 60 86 85 00", 0x2418),
+                (0x562077, "05 00 F8 FF FF", 0x1E60),
+                (0x4F3D8E, "8B 44 24 34 8B 0D 30 61 A7 00", 0x22C0),
+                (0x4F3F04, "81 C5 60 26 00 00", 0x22E0),
+                (0x48571F, "69 C0 98 22 00 00", 0x2300),
+                (0x48579B, "81 C7 60 26 00 00", 0x2320),
+                (0x4F3FFB, "81 C7 60 26 00 00", 0x2360),
+                (0x539510, "83 3D C4 CE 7B 01 00", 0x23C0),
+                (0x6B2C66, "D9 05 28 69 81 02", 0x2000),
+                (0x4649D1, "B8 70 DD B4 00", 0x15D0),
+                (0x4649D7, "B8 90 DC B4 00", 0x15A0),
+                (0x47A4B0, "B8 90 DC B4 00", 0x15A0),
+            ):
+                expected = bytes.fromhex(stock_hex)
+                offset = pe.get_offset_from_rva(site - opt.ImageBase)
+                if staged[offset:offset + len(expected)] != expected:
+                    raise ValueError(f"Unverified player lifetime instruction at {site:#x}")
+                distance = code_va + entry - site - 5
+                staged[offset:offset + len(expected)] = (b"\xE9" + struct.pack("<i", distance)).ljust(len(expected), b"\x90")
+            for site, stock, entry in (
+                (0x42C47D, "E8 8E 6B 09 00", 0x78),
+                (0x42694A, "E8 81 B8 09 00", 0x00),
+                (0x44CB7B, "E8 30 D7 11 00", 0x08),
+                (0x45B957, "FF 81 94 00 00 00", 0x80),
+                (0x63F6DE, "FF 86 94 00 00 00", 0x10),
+                (0x42814B, "E8 60 D0 00 00", 0x18),
+                (0x6B2E00, "83 EC 50 53 83 CB FF", 0x20),
+                (0x4506AB, "E8 80 AB FB FF", 0x28),
+                (0x40F0C0, "B8 30 69 81 02", 0x30),
+                (0x6B3FA0, "B8 30 69 81 02", 0x38),
+                (0x4C4D2E, "8B F0 A1 34 69 81 02", 0x40),
+                (0x531794, "E8 57 5B F9 FF", 0x68),
+                (0x62D7A9, "E8 E2 2A E3 FF", 0x70),
+                (0x535211, "89 56 0C 8B 07", 0x48),
+                (0x6B22CA, "83 7C 24 18 00", 0x50),
+                (0x6B3449, "8D 0C B5 F8 68 81 02", 0x58),
+                (0x6B5FA5, "D9 04 95 F8 68 81 02 8D 04 95 F8 68 81 02", 0x60),
+            ):
+                original = bytes.fromhex(stock)
+                pos = pe.get_offset_from_rva(site - opt.ImageBase)
+                if staged[pos:pos + len(original)] != original:
+                    raise ValueError(f"Unexpected audio instruction at {site:#x}")
+                opcode = b"\xe8" if original[0] == 0xe8 else b"\xe9"
+                patch = opcode + struct.pack("<i", routes_address + entry - site - 5)
+                staged[pos:pos + len(original)] = patch.ljust(len(original), b"\x90")
             # Dual-camera 3D audio + universal 2D aspect/HUD hooks
             for site, stock_hex, entry in (
                 (NATIVE_SND_DIST_SQ, "83 EC 14 80 3D 30 69 81 02 00", SND_DIST_SQ_ENTRY),
@@ -798,8 +937,6 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 (NATIVE_SND_IS_IN_RANGE, "D9 05 F8 68 81 02", SND_IS_IN_RANGE_ENTRY),
                 (NATIVE_SND_STOP_OLDEST, "D9 05 F8 68 81 02", SND_STOP_OLDEST_ENTRY),
                 (NATIVE_SND_RESET_LISTENER, "8B 4C 24 04 8B C1", SND_RESET_LISTENER_ENTRY),
-                (NATIVE_SCRPLACE_EPILOGUE, "D9 5B 68 5B C3", SCRPLACE_EPILOGUE_ENTRY),
-                (NATIVE_RENDER_ASPECT, "DB 44 24 0C DC 0D 70 A1 83 00", RENDER_ASPECT_ENTRY),
             ):
                 expected = bytes.fromhex(stock_hex)
                 rva = site - opt.ImageBase
@@ -808,12 +945,8 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 off = pe.get_offset_from_rva(rva)
                 jump = code_va + entry - (site + 5)
                 staged[off:off + len(expected)] = b"\xE9" + struct.pack("<i", jump) + b"\x90" * (len(expected) - 5)
-            # Only skip entity 0 (self) in Client 0 snapshots; transmit entity 1..N (P2+) so CG_Player draws them.
-            snap_rva = NATIVE_SNAPSHOT_PLAYER_FILTER - opt.ImageBase
-            if pe.get_data(snap_rva, 5) != bytes.fromhex("3B C5 0F 9C C1"):
-                raise ValueError("Unverified snapshot player filter instruction")
-            snap_off = pe.get_offset_from_rva(snap_rva)
-            staged[snap_off:snap_off + 5] = bytes.fromhex("85 C0 0F 94 C1")
+            # Native local players are submitted by CG_AddLocalPlayers. Preserve the
+            # stock snapshot filter so the general scene cannot draw a second body.
             # Upgrade G_InitGame local count init to also force solo_play=0 & ui_online_coop=0 in local Survival.
             if two_player_probe:
                 ginit_rva = LOCAL_COUNT_INSTRUCTION - opt.ImageBase

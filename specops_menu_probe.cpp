@@ -4,6 +4,8 @@
 //   appearing immediately upon clicking Special Ops
 // - Complete decoupling of Solo Play vs Split Screen (splitSessionActive at +64)
 // - Native Xbox (XInput) + PlayStation (DS3/DS4/DualSense via winmm) + Keyboard (Tab) join support
+#include "split_profile_store.hpp"
+
 using U32 = unsigned int;
 using U16 = unsigned short;
 using Byte = unsigned char;
@@ -31,7 +33,9 @@ constexpr U32 separator = 15;
 constexpr U32 menuItemCount = 0xA8;
 constexpr U32 menuItems = 0xAC;
 constexpr U32 menuSize = 0xB0;
-constexpr U32 menuDataSize = 0xD0;
+// The native stack insertion at 61A979 sorts by the byte at data + D0.
+// Include that byte and its alignment padding in every cloned menu.
+constexpr U32 menuDataSize = 0xD4;
 constexpr U32 menuOnOpen = 0x18;
 constexpr U32 menuOnRequestClose = 0x1C;
 constexpr U32 menuOnClose = 0x20;
@@ -171,6 +175,13 @@ struct ProfileDisplay {
     Token* deleteLabel;
 };
 
+struct NativeWriteTimes {
+    struct Time { U32 low, high; };
+    Time file[split_profiles::groups];
+    U32 mask;
+    Time latest;
+};
+
 struct MenuStorage {
     U32 status;            // +0
     U32 opens;             // +4
@@ -213,12 +224,12 @@ struct MenuStorage {
     ProfileDatabase profDb;
     U32 selectedIdx;
     U32 deleteConfirmArmed;
-    U32 lastMirrorTick;
-    U32 lastNativeWriteLow;
-    U32 lastNativeWriteHigh;
+    U32 mirroredProfile;
+    NativeWriteTimes mirroredTimes;
     bool returningFromJoin;
     bool profilePending;
     bool profLoaded;
+    bool profileIoFailed;
     U32 backPressedMask;
     GetKeyState getKeyState;
     GetWindowProcess getWindowProcess;
@@ -231,8 +242,11 @@ struct MenuStorage {
     char lblSwitchBuf[64];
     char lblDeleteBuf[64];
     char lblStatusBuf[80];
-    U32 lastFocusPoll;     // unused placeholder for alignment
-    U32 reservedPadMenu[4];
+    U32 pendingMapInput;   // The split setup screen still owns input during the map load.
+    U32 guestModal; // Configstring index + 1 while J2 owns the shared PC menu.
+    U32 guestReplied;
+    U32 postedMenu, readMenu;
+    U32 guestMenuCommands[128];
     const Byte* items[originalCount + itemsPerRow];
     alignas(4) Byte arena[0x3E800];
 };
@@ -389,53 +403,6 @@ U32 computeDbChecksum(const ProfileDatabase& db) {
     return fnv1a(reinterpret_cast<const Byte*>(&copy), sizeof(copy));
 }
 
-bool readFileExact(const char* path, Byte* buf, U32 maxBytes, U32& outRead) {
-    using CreateFileAFn = void* (__attribute__((stdcall)) *)(const char*, U32, U32, void*, U32, U32, void*);
-    using ReadFileFn = int (__attribute__((stdcall)) *)(void*, void*, U32, U32*, void*);
-    using CloseHandleFn = int (__attribute__((stdcall)) *)(void*);
-    outRead = 0;
-    void* h = api<CreateFileAFn>(0x7E21D0)(path, 0x80000000u, 1u, nullptr, 3u, 0x80u, nullptr);
-    if (reinterpret_cast<U32>(h) == 0xFFFFFFFFu || !h) return false;
-    U32 rd = 0;
-    const bool ok = api<ReadFileFn>(0x7E2308)(h, buf, maxBytes, &rd, nullptr) != 0;
-    api<CloseHandleFn>(0x7E21F4)(h);
-    outRead = rd;
-    return ok && rd > 0;
-}
-
-bool writeFileAtomic(const char* path, const Byte* data, U32 len) {
-    using CreateFileAFn = void* (__attribute__((stdcall)) *)(const char*, U32, U32, void*, U32, U32, void*);
-    using WriteFileFn = int (__attribute__((stdcall)) *)(void*, const void*, U32, U32*, void*);
-    using FlushFn = int (__attribute__((stdcall)) *)(void*);
-    using CloseHandleFn = int (__attribute__((stdcall)) *)(void*);
-    using DeleteFileAFn = int (__attribute__((stdcall)) *)(const char*);
-    using MoveFileAFn = int (__attribute__((stdcall)) *)(const char*, const char*);
-
-    char tmp[160];
-    char* p = appendText(tmp, path);
-    appendText(p, ".tmp");
-
-    void* h = api<CreateFileAFn>(0x7E21D0)(tmp, 0x40000000u, 0u, nullptr, 2u, 0x80u, nullptr);
-    if (reinterpret_cast<U32>(h) == 0xFFFFFFFFu || !h) return false;
-    U32 wr = 0;
-    const bool wok = api<WriteFileFn>(0x7E2228)(h, data, len, &wr, nullptr) != 0 && wr == len;
-    api<FlushFn>(0x7E20A8)(h);
-    api<CloseHandleFn>(0x7E21F4)(h);
-    if (!wok) {
-        api<DeleteFileAFn>(0x7E230C)(tmp);
-        return false;
-    }
-    api<DeleteFileAFn>(0x7E230C)(path);
-    return api<MoveFileAFn>(0x7E2130)(tmp, path) != 0;
-}
-
-bool copyFileAtomic(const char* src, const char* dst) {
-    Byte buf[0x4000];
-    U32 got = 0;
-    if (!readFileExact(src, buf, sizeof(buf), got)) return false;
-    return writeFileAtomic(dst, buf, got);
-}
-
 void ensureProfileDirs() {
     using CreateDirAFn = int (__attribute__((stdcall)) *)(const char*, void*);
     api<CreateDirAFn>(0x7E2120)("players2", nullptr);
@@ -462,48 +429,41 @@ void buildProfileFilePath(char* out, U32 id, const char* suffix) {
     appendText(p, suffix);
 }
 
-struct NativeStatPaths {
-    char main[128], mainBak[128];
-    char s00[128], s00Bak[128];
-    char s05[128], s05Bak[128];
-};
+using NativeStatPaths = split_profiles::Paths;
+using FileResult = split_profiles::Result;
 
-void getAllNativeStatPaths(NativeStatPaths& paths) {
-    U32 high = 0u, low = 0u;
+bool getAllNativeStatPaths(NativeStatPaths& paths) {
+    U32 high=0, low=0;
     getCurrentXuid(high, low);
-    buildNativeStatPath(paths.main, "iw5_md202ef8d", high, low);
-    buildNativeStatPath(paths.mainBak, "iw5_md202ef8d.bak", high, low);
-    buildNativeStatPath(paths.s00, "iw5_md202ef8d_0_0", high, low);
-    buildNativeStatPath(paths.s00Bak, "iw5_md202ef8d_0_0.bak", high, low);
-    buildNativeStatPath(paths.s05, "iw5_md202ef8d_0_5", high, low);
-    buildNativeStatPath(paths.s05Bak, "iw5_md202ef8d_0_5.bak", high, low);
+    if (!(high || low)) return false;
+    const char* prefixes[] = {"iw5_md202ef8d","iw5_md202ef8d.bak",
+        "iw5_md202ef8d_0_0","iw5_md202ef8d_0_0.bak","iw5_md202ef8d_0_5","iw5_md202ef8d_0_5.bak",
+        "iw5_md202ef8d_0_6","iw5_md202ef8d_0_6.bak"};
+    for (U32 i=0;i<split_profiles::groups;++i) buildNativeStatPath(paths.file[i],prefixes[i],high,low);
+    return true;
 }
 
 // Flush live in-memory player stats into native encrypted .stat + .bak files immediately
-void flushEngineStatsToDisk() {
+bool flushEngineStatsToDisk() {
     auto* loaded = reinterpret_cast<Byte*>(0x17668B1);
     auto* dirty1 = reinterpret_cast<Byte*>(0x17668B3);
     auto* dirty2 = reinterpret_cast<Byte*>(0x17668B5);
     auto* busy   = reinterpret_cast<Byte*>(0x17668B6);
-    if (*loaded && !*busy) {
+    if (*busy) return false;
+    if (*loaded) {
         *dirty1 = 1u;
         *dirty2 = 1u;
         using SaveStatsFn = void (__cdecl *)(int);
         reinterpret_cast<SaveStatsFn>(0x484990)(0);
     }
+    return !*busy;
 }
 
-// Force IW5's in-memory LiveStorage buffer to load the newly selected profile (or reset groups 0 & 1 cleanly)
-void reloadEngineStatsFromDisk(bool freshProfile) {
-    if (freshProfile) {
-        using ResetStatsFn = void (__cdecl *)(int, int);
-        reinterpret_cast<ResetStatsFn>(0x49F900)(0, 0);
-        reinterpret_cast<ResetStatsFn>(0x49F900)(0, 1);
-        flushEngineStatsToDisk();
-    } else {
-        using ReadStatsFn = void (__cdecl *)(int);
-        reinterpret_cast<ReadStatsFn>(0x4E7BB0)(0);
-    }
+// The native reader initializes the stats buffer before it handles a missing
+// profile. Calling its internal reset directly can clear an uninitialized buffer.
+void reloadEngineStatsFromDisk() {
+    using ReadStatsFn = void (__cdecl *)(int);
+    reinterpret_cast<ReadStatsFn>(0x4E7BB0)(0);
 }
 
 bool getFileWriteTime(const char* path, U32& low, U32& high) {
@@ -518,104 +478,172 @@ bool getFileWriteTime(const char* path, U32& low, U32& high) {
     return true;
 }
 
-void saveProfileDb(MenuStorage& storage) {
-    ensureProfileDirs();
-    storage.profDb.magic = PROFILE_DB_MAGIC;
-    storage.profDb.version = 1;
-    storage.profDb.checksum = computeDbChecksum(storage.profDb);
-    writeFileAtomic("players2\\mw3ss_profiles\\profiles.dat",
-                    reinterpret_cast<const Byte*>(&storage.profDb), sizeof(storage.profDb));
-    writeFileAtomic("players2\\mw3ss_profiles\\profiles.dat.bak",
-                    reinterpret_cast<const Byte*>(&storage.profDb), sizeof(storage.profDb));
+bool readNativeTimes(const NativeStatPaths& paths, NativeWriteTimes& result) {
+    result = {};
+    for (U32 i=0; i<split_profiles::groups; ++i) {
+        auto& t = result.file[i];
+        if (!getFileWriteTime(paths.file[i],t.low,t.high)) {
+            if (split_profiles::error()!=FileResult::absent) return false;
+            continue;
+        }
+        result.mask |= 1u<<i;
+        if (t.high>result.latest.high || (t.high==result.latest.high && t.low>result.latest.low))
+            result.latest=t;
+    }
+    return true;
 }
 
-void snapshotActiveToProfile(MenuStorage& storage, U32 profId, bool flushLive = true) {
-    if (!profId) return;
-    if (flushLive && profId == storage.profDb.activeId) {
-        flushEngineStatsToDisk();
+bool sameWriteTimes(const NativeWriteTimes& a,const NativeWriteTimes& b) {
+    if (a.mask!=b.mask) return false;
+    for (U32 i=0;i<split_profiles::groups;++i)
+        if (a.file[i].low!=b.file[i].low || a.file[i].high!=b.file[i].high) return false;
+    return true;
+}
+
+constexpr char database[]="players2\\mw3ss_profiles\\profiles.dat";
+constexpr char backupDb[]="players2\\mw3ss_profiles\\profiles.dat.bak";
+constexpr char switchJournal[]="players2\\mw3ss_profiles\\switch.pending";
+
+FileResult readDatabase(const char* path,ProfileDatabase& db) {
+    const auto r=split_profiles::exact(path,&db,sizeof(db));
+    if (r!=FileResult::ok) return r;
+    if (db.magic!=PROFILE_DB_MAGIC || db.version!=1 || !db.count || db.count>MAX_PROFILES ||
+        db.checksum!=computeDbChecksum(db)) return FileResult::failed;
+    bool found=false;
+    for (U32 i=0;i<db.count;++i) {
+        const auto& row=db.entries[i];
+        if (!row.id || row.id>=db.nextId || row.name[sizeof(row.name)-1]) return FileResult::failed;
+        for (U32 j=0;j<i;++j) if (db.entries[j].id==row.id) return FileResult::failed;
+        if (row.id==db.activeId) found=true;
     }
-    NativeStatPaths nat{};
-    getAllNativeStatPaths(nat);
-    char pMain[128], pBak[128], p00[128], p05[128];
-    buildProfileFilePath(pMain, profId, ".stat");
-    buildProfileFilePath(pBak, profId, ".stat.bak");
-    buildProfileFilePath(p00, profId, "_0_0.stat");
-    buildProfileFilePath(p05, profId, "_0_5.stat");
+    return found ? FileResult::ok : FileResult::failed;
+}
+
+bool saveProfileDb(MenuStorage& storage) {
     ensureProfileDirs();
-    // Preserve previous profile snapshot as .bak before replacing
-    copyFileAtomic(pMain, pBak);
-    const bool okMain = copyFileAtomic(nat.main, pMain);
-    const bool ok00 = copyFileAtomic(nat.s00, p00);
-    const bool ok05 = copyFileAtomic(nat.s05, p05);
-    if (okMain || ok00 || ok05) {
-        U32 tl = 0, th = 0;
-        if (!getFileWriteTime(nat.main, tl, th)) getFileWriteTime(nat.s00, tl, th);
-        storage.lastNativeWriteLow = tl;
-        storage.lastNativeWriteHigh = th;
-        for (U32 i = 0; i < storage.profDb.count; ++i) {
-            if (storage.profDb.entries[i].id == profId) {
-                storage.profDb.entries[i].hasStatFile = 1;
-                storage.profDb.entries[i].lastSaveLow = tl;
-                storage.profDb.entries[i].lastSaveHigh = th;
-                break;
-            }
-        }
-        saveProfileDb(storage);
+    auto& db=storage.profDb;
+    db.magic=PROFILE_DB_MAGIC;
+    db.version=1;
+    db.checksum=computeDbChecksum(db);
+    ProfileDatabase previous{};
+    const auto old=readDatabase(database,previous);
+    if (old==FileResult::ok && !split_profiles::writeAtomic(backupDb,&previous,sizeof(previous))) return false;
+    if (!split_profiles::writeAtomic(database,&db,sizeof(db))) return false;
+    if (old==FileResult::absent) split_profiles::writeAtomic(backupDb,&db,sizeof(db));
+    return true;
+}
+
+bool snapshotActiveToProfile(MenuStorage& storage,U32 id,bool flushLive=true) {
+    NativeStatPaths native{};
+    if (!id || !getAllNativeStatPaths(native) || (flushLive && !flushEngineStatsToDisk())) return false;
+    char index[128];
+    buildProfileFilePath(index,id,".generation");
+    bool hasStats=false;
+    for (U32 i=0;i<storage.profDb.count;++i)
+        if (storage.profDb.entries[i].id==id) hasStats=storage.profDb.entries[i].hasStatFile!=0;
+    return split_profiles::capture(index,native,!hasStats);
+}
+
+bool loadGeneration(MenuStorage& storage,U32 id,NativeStatPaths& native) {
+    char index[128];
+    buildProfileFilePath(index,id,".generation");
+    auto result=split_profiles::restore(index,native);
+    if (result!=FileResult::absent) return result==FileResult::ok;
+
+    // Existing releases stored three stats files and one main backup.
+    NativeStatPaths old{};
+    const char* suffix[]={".stat",".stat.bak","_0_0.stat","_0_0.stat",
+                         "_0_5.stat","_0_5.stat","_0_6.stat","_0_6.stat"};
+    for (U32 i=0;i<split_profiles::groups;++i) buildProfileFilePath(old.file[i],id,suffix[i]);
+    split_profiles::File main(old.file[0]);
+    if (!main.valid() && split_profiles::error()!=FileResult::absent) return false;
+    split_profiles::File backup(old.file[1]);
+    if (!backup.valid() && split_profiles::error()!=FileResult::absent) return false;
+    if (!main.valid() && backup.valid()) buildProfileFilePath(old.file[0],id,".stat.bak");
+    if (main.valid() && !backup.valid()) buildProfileFilePath(old.file[1],id,".stat");
+    bool saved=false;
+    for (U32 i=0;i<storage.profDb.count;++i)
+        if (storage.profDb.entries[i].id==id) saved=storage.profDb.entries[i].hasStatFile!=0;
+    return split_profiles::capture(index,old,!saved) &&
+           split_profiles::restore(index,native)==FileResult::ok;
+}
+
+bool recoverSwitch(MenuStorage& storage) {
+    U32 previous=0;
+    const auto r=split_profiles::exact(switchJournal,&previous,sizeof(previous));
+    if (r==FileResult::absent) return true;
+    if (r!=FileResult::ok || !previous) return false;
+    if (storage.profDb.activeId==previous) {
+        NativeStatPaths native{};
+        if (!getAllNativeStatPaths(native)) return false;
+        if (!loadGeneration(storage,previous,native)) return false;
+        reloadEngineStatsFromDisk();
     }
+    return split_profiles::removeFile(switchJournal);
 }
 
 void loadProfileDb(MenuStorage& storage) {
     if (storage.profLoaded) return;
-    storage.profLoaded = true;
+    NativeStatPaths original{};
+    if (!getAllNativeStatPaths(original)) { storage.profileIoFailed=true; return; }
     ensureProfileDirs();
-
-    U32 got = 0;
-    bool loaded = readFileExact("players2\\mw3ss_profiles\\profiles.dat",
-                                reinterpret_cast<Byte*>(&storage.profDb), sizeof(storage.profDb), got);
-    if (!loaded || got != sizeof(storage.profDb) || storage.profDb.magic != PROFILE_DB_MAGIC ||
-        storage.profDb.checksum != computeDbChecksum(storage.profDb) ||
-        storage.profDb.count == 0 || storage.profDb.count > MAX_PROFILES) {
-        // Fallback to backup manifest if primary was ever interrupted
-        loaded = readFileExact("players2\\mw3ss_profiles\\profiles.dat.bak",
-                               reinterpret_cast<Byte*>(&storage.profDb), sizeof(storage.profDb), got);
-        if (!loaded || got != sizeof(storage.profDb) || storage.profDb.magic != PROFILE_DB_MAGIC ||
-            storage.profDb.checksum != computeDbChecksum(storage.profDb) ||
-            storage.profDb.count == 0 || storage.profDb.count > MAX_PROFILES) {
-            zeroBytes(reinterpret_cast<Byte*>(&storage.profDb), sizeof(storage.profDb));
-            storage.profDb.magic = PROFILE_DB_MAGIC;
-            storage.profDb.version = 1;
-            storage.profDb.count = 1;
-            storage.profDb.nextId = 2;
-            storage.profDb.activeId = 1;
-            storage.profDb.entries[0].id = 1;
-            appendText(storage.profDb.entries[0].name, "PERFIL 1");
-            snapshotActiveToProfile(storage, 1);
-            saveProfileDb(storage);
+    auto first=readDatabase(database,storage.profDb);
+    if (first!=FileResult::ok) {
+        auto second=readDatabase(backupDb,storage.profDb);
+        if (second!=FileResult::ok) {
+            storage.profDb={};
+            if (first!=FileResult::absent || second!=FileResult::absent) {
+                storage.profileIoFailed=true;
+                return;
+            }
+            auto& db=storage.profDb;
+            db.count=1; db.nextId=2; db.activeId=1;
+            db.entries[0].id=1;
+            appendText(db.entries[0].name,"PERFIL 1");
+            NativeWriteTimes times{};
+            if (!readNativeTimes(original,times)) { storage.profileIoFailed=true; return; }
+            db.entries[0].hasStatFile=times.mask!=0;
+            db.entries[0].lastSaveLow=times.latest.low;
+            db.entries[0].lastSaveHigh=times.latest.high;
+            if (!snapshotActiveToProfile(storage,1,false)) { storage.profileIoFailed=true; return; }
+            if (!saveProfileDb(storage)) { storage.profileIoFailed=true; return; }
         }
     }
-
-    storage.selectedIdx = 0;
-    for (U32 i = 0; i < storage.profDb.count; ++i) {
-        if (storage.profDb.entries[i].id == storage.profDb.activeId) {
-            storage.selectedIdx = i;
-            break;
-        }
-    }
-    NativeStatPaths nat{};
-    getAllNativeStatPaths(nat);
-    if (!getFileWriteTime(nat.main, storage.lastNativeWriteLow, storage.lastNativeWriteHigh)) {
-        getFileWriteTime(nat.s00, storage.lastNativeWriteLow, storage.lastNativeWriteHigh);
-    }
+    if (!recoverSwitch(storage)) { storage.profileIoFailed=true; return; }
+    storage.profileIoFailed=false;
+    storage.profLoaded=true;
+    storage.selectedIdx=0;
+    for (U32 i=0;i<storage.profDb.count;++i)
+        if (storage.profDb.entries[i].id==storage.profDb.activeId) storage.selectedIdx=i;
+    storage.mirroredProfile=0;
 }
 
 void syncActiveProfileMirror(MenuStorage& storage) {
-    if (!storage.profLoaded || !storage.profDb.activeId) return;
+    if (!storage.profLoaded || !storage.profDb.activeId || !recoverSwitch(storage)) return;
     NativeStatPaths nat{};
-    getAllNativeStatPaths(nat);
-    U32 tl = 0, th = 0;
-    if (!getFileWriteTime(nat.main, tl, th) && !getFileWriteTime(nat.s00, tl, th)) return;
-    if (tl != storage.lastNativeWriteLow || th != storage.lastNativeWriteHigh) {
-        snapshotActiveToProfile(storage, storage.profDb.activeId, false);
+    NativeWriteTimes current{};
+    if (!getAllNativeStatPaths(nat) || !readNativeTimes(nat,current)) {
+        storage.profileIoFailed=true;
+        return;
+    }
+    const U32 id=storage.profDb.activeId;
+    if (storage.mirroredProfile==id && sameWriteTimes(current,storage.mirroredTimes)) return;
+    if (!snapshotActiveToProfile(storage,id,false)) { storage.profileIoFailed=true; return; }
+    for (U32 i=0;i<storage.profDb.count;++i) {
+        auto& row=storage.profDb.entries[i];
+        if (row.id!=id) continue;
+        if (row.hasStatFile!=(current.mask!=0) || row.lastSaveLow!=current.latest.low ||
+            row.lastSaveHigh!=current.latest.high) {
+            const auto previous=row;
+            row.hasStatFile=current.mask!=0;
+            row.lastSaveLow=current.latest.low;
+            row.lastSaveHigh=current.latest.high;
+            if (!saveProfileDb(storage)) { row=previous; storage.profileIoFailed=true; return; }
+        }
+        storage.mirroredProfile=id;
+        storage.mirroredTimes=current;
+        storage.profileIoFailed=false;
+        return;
     }
 }
 
@@ -626,9 +654,15 @@ void refreshProfileLabels(MenuStorage& storage) {
     const ProfileEntry& cur = storage.profDb.entries[storage.selectedIdx];
 
     char* p = appendText(storage.lblStatusBuf, "ACTIVO: ");
-    p = appendText(p, cur.name);
-    p = appendText(p, cur.hasStatFile ? "  [GUARDADO SEGURO]" : "  [PERFIL NUEVO]");
+    for (U32 i=0;i<storage.profDb.count;++i) {
+        const auto& active=storage.profDb.entries[i];
+        if (active.id!=storage.profDb.activeId) continue;
+        p=appendText(p,active.name);
+        appendText(p,active.hasStatFile ? "  [GUARDADO SEGURO]" : "  [PERFIL NUEVO]");
+        break;
+    }
 
+    if (storage.profileIoFailed) appendText(storage.lblStatusBuf,"ERROR AL ACCEDER AL GUARDADO");
     p = appendText(storage.lblUseBuf, "USAR PERFIL: ");
     appendText(p, cur.name);
 
@@ -651,71 +685,38 @@ void refreshProfileLabels(MenuStorage& storage) {
     storage.profDisp.deleteLabel->data = reinterpret_cast<U32>(storage.lblDeleteBuf);
 }
 
-void activateProfileStats(MenuStorage& storage, U32 targetId) {
-    NativeStatPaths nat{};
-    getAllNativeStatPaths(nat);
-    char pMain[128], pBak[128], p00[128], p05[128];
-    buildProfileFilePath(pMain, targetId, ".stat");
-    buildProfileFilePath(pBak, targetId, ".stat.bak");
-    buildProfileFilePath(p00, targetId, "_0_0.stat");
-    buildProfileFilePath(p05, targetId, "_0_5.stat");
-    using DeleteFileAFn = int (__attribute__((stdcall)) *)(const char*);
-    const auto delFile = api<DeleteFileAFn>(0x7E230C);
-
-    bool restored = false;
-    if (copyFileAtomic(pMain, nat.main)) {
-        copyFileAtomic(pMain, nat.mainBak);
-        restored = true;
-    } else if (copyFileAtomic(pBak, nat.main)) {
-        copyFileAtomic(pBak, nat.mainBak);
-        restored = true;
-    } else {
-        delFile(nat.main);
-        delFile(nat.mainBak);
+bool switchProfile(MenuStorage& storage,U32 id) {
+    auto& db=storage.profDb;
+    if (!storage.profLoaded || !recoverSwitch(storage)) return false;
+    const U32 previous=db.activeId;
+    if (id==previous) return true;
+    if (!snapshotActiveToProfile(storage,previous) ||
+        !split_profiles::writeAtomic(switchJournal,&previous,sizeof(previous))) return false;
+    NativeStatPaths native{};
+    if (getAllNativeStatPaths(native) && loadGeneration(storage,id,native)) {
+        reloadEngineStatsFromDisk();
+        db.activeId=id;
+        if (saveProfileDb(storage)) {
+            storage.mirroredProfile=0;
+            split_profiles::removeFile(switchJournal);
+            return true;
+        }
+        db.activeId=previous;
     }
-
-    if (copyFileAtomic(p00, nat.s00)) {
-        copyFileAtomic(p00, nat.s00Bak);
-        restored = true;
-    } else {
-        delFile(nat.s00);
-        delFile(nat.s00Bak);
-    }
-
-    if (copyFileAtomic(p05, nat.s05)) {
-        copyFileAtomic(p05, nat.s05Bak);
-        restored = true;
-    } else {
-        delFile(nat.s05);
-        delFile(nat.s05Bak);
-    }
-
-    storage.profDb.activeId = targetId;
-    reloadEngineStatsFromDisk(!restored);
-    if (!restored) {
-        snapshotActiveToProfile(storage, targetId, false);
-    }
-    if (!getFileWriteTime(nat.main, storage.lastNativeWriteLow, storage.lastNativeWriteHigh)) {
-        getFileWriteTime(nat.s00, storage.lastNativeWriteLow, storage.lastNativeWriteHigh);
-    }
+    if (!recoverSwitch(storage)) storage.profLoaded=false;
+    return false;
 }
 
-void applySelectedProfile(MenuStorage& storage, const Byte* context) {
+void applySelectedProfile(MenuStorage& storage,const Byte* context) {
     loadProfileDb(storage);
-    if (storage.selectedIdx >= storage.profDb.count) storage.selectedIdx = 0;
-    const U32 targetId = storage.profDb.entries[storage.selectedIdx].id;
-    const U32 prevId = storage.profDb.activeId;
-
-    // 1. Flush & safely snapshot previous profile's progress before switching
-    if (prevId && prevId != targetId) {
-        snapshotActiveToProfile(storage, prevId, true);
+    if (!storage.profLoaded || storage.selectedIdx>=storage.profDb.count ||
+        !switchProfile(storage,storage.profDb.entries[storage.selectedIdx].id)) {
+        storage.profileIoFailed=true;
+        refreshProfileLabels(storage);
+        return;
     }
-
-    // 2. Restore target profile into BOTH disk + live engine RAM (or reset cleanly for brand-new profile)
-    activateProfileStats(storage, targetId);
-
-    storage.deleteConfirmArmed = 0;
-    saveProfileDb(storage);
+    storage.profileIoFailed=false;
+    storage.deleteConfirmArmed=0;
     refreshProfileLabels(storage);
 
     // Close profile manager so user enters main_specops immediately with chosen profile live in memory!
@@ -735,7 +736,7 @@ void cycleNextProfile(MenuStorage& storage) {
 void createNewProfile(MenuStorage& storage) {
     loadProfileDb(storage);
     storage.deleteConfirmArmed = 0;
-    if (storage.profDb.count >= MAX_PROFILES) {
+    if (!storage.profLoaded || storage.profDb.count >= MAX_PROFILES) {
         refreshProfileLabels(storage);
         return;
     }
@@ -748,7 +749,7 @@ void createNewProfile(MenuStorage& storage) {
     char* p = appendText(e.name, "PERFIL ");
     appendUint(p, id);
     storage.selectedIdx = idx;
-    saveProfileDb(storage);
+    if (!saveProfileDb(storage)) { --storage.profDb.count; --storage.profDb.nextId; storage.selectedIdx=0; storage.profileIoFailed=true; }
     refreshProfileLabels(storage);
 }
 
@@ -762,37 +763,42 @@ void deleteSelectedProfile(MenuStorage& storage) {
     storage.deleteConfirmArmed = 0;
     if (storage.selectedIdx >= storage.profDb.count) storage.selectedIdx = 0;
     const U32 delId = storage.profDb.entries[storage.selectedIdx].id;
-    char pMain[128], pBak[128], p00[128], p05[128];
-    buildProfileFilePath(pMain, delId, ".stat");
-    buildProfileFilePath(pBak, delId, ".stat.bak");
-    buildProfileFilePath(p00, delId, "_0_0.stat");
-    buildProfileFilePath(p05, delId, "_0_5.stat");
-    using DeleteFileAFn = int (__attribute__((stdcall)) *)(const char*);
-    api<DeleteFileAFn>(0x7E230C)(pMain);
-    api<DeleteFileAFn>(0x7E230C)(pBak);
-    api<DeleteFileAFn>(0x7E230C)(p00);
-    api<DeleteFileAFn>(0x7E230C)(p05);
-
-    for (U32 i = storage.selectedIdx; i + 1u < storage.profDb.count; ++i) {
-        storage.profDb.entries[i] = storage.profDb.entries[i + 1u];
+    if (!storage.profLoaded) return;
+    const auto original=storage.profDb;
+    auto& db=storage.profDb;
+    if (db.count==1) {
+        auto& next=db.entries[1];
+        next={};
+        next.id=db.nextId++;
+        appendUint(appendText(next.name,"PERFIL "),next.id);
+        ++db.count;
     }
-    if (storage.profDb.count > 0) --storage.profDb.count;
-    if (storage.profDb.count == 0) {
-        const U32 id = storage.profDb.nextId++;
-        ProfileEntry& e = storage.profDb.entries[0];
-        zeroBytes(reinterpret_cast<Byte*>(&e), sizeof(e));
-        e.id = id;
-        char* p = appendText(e.name, "PERFIL ");
-        appendUint(p, id);
-        storage.profDb.count = 1;
-        storage.profDb.activeId = id;
+    if (db.activeId==delId) {
+        U32 next=db.entries[storage.selectedIdx ? 0 : 1].id;
+        if (!switchProfile(storage,next)) {
+            db=original; storage.profileIoFailed=true; refreshProfileLabels(storage); return;
+        }
     }
-    if (storage.selectedIdx >= storage.profDb.count) storage.selectedIdx = 0;
-    if (storage.profDb.activeId == delId) {
-        const U32 nextActive = storage.profDb.entries[storage.selectedIdx].id;
-        activateProfileStats(storage, nextActive);
+    const auto beforeRemoval=db;
+    for (U32 i=storage.selectedIdx;i+1<db.count;++i) db.entries[i]=db.entries[i+1];
+    --db.count;
+    if (!saveProfileDb(storage)) {
+        db=beforeRemoval; storage.profileIoFailed=true;
+    } else {
+        storage.selectedIdx=0;
+        // Only remove generations after both indexes no longer reference this ID.
+        storage.profileIoFailed=!split_profiles::writeAtomic(backupDb,&db,sizeof(db));
+        if (!storage.profileIoFailed) {
+            char path[128];
+            buildProfileFilePath(path,delId,".generation");
+            storage.profileIoFailed=!split_profiles::erase(path);
+            const char* legacy[]={".stat",".stat.bak","_0_0.stat","_0_5.stat","_0_6.stat"};
+            for (auto suffix : legacy) {
+                buildProfileFilePath(path,delId,suffix);
+                if (!split_profiles::removeFile(path)) storage.profileIoFailed=true;
+            }
+        }
     }
-    saveProfileDb(storage);
     refreshProfileLabels(storage);
 }
 
@@ -1738,6 +1744,143 @@ U32 admitUnifiedPad(U32 joined, U32 previousConnected, U32 previousPressed,
 }
 } // namespace
 
+#ifdef GUEST_INPUT_ADDRESS
+namespace {
+bool twoLocalClients() {
+    return *reinterpret_cast<const U32*>(0x9310F0) == 2 &&
+           !*reinterpret_cast<const Byte*>(0xA98AAC) &&
+           *reinterpret_cast<const U32*>(P1_KEYCATCHERS_ADDRESS + 0x188 + 8) == 6 &&
+           *reinterpret_cast<const U32*>(0x1E02B0C) == 4;
+}
+void sendMenuReply(U32 seat, const char* reply) {
+    reinterpret_cast<void(*)(U32,const char*)>(0x428A70)(seat,reply);
+}
+void rejectMenu(U32 seat, U32 index) {
+    const char* reply = reinterpret_cast<const char*(*)(const char*,...)>(0x4C1C80)("mr %i bad",index);
+    sendMenuReply(seat,reply);
+}
+}
+// SP has one visible UI stack. Bind only its display and key catcher to
+// slot zero. Purchases must go through the requesting client's reliable queue.
+extern "C" U32 split_open_menu(U32 seat, const char* name, U32 cursor, U32 popup) {
+    auto& s = *reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
+    auto open = reinterpret_cast<U32(*)(U32,const char*,U32)>(0x414B50);
+    if (!twoLocalClients() || (!seat && !s.guestModal) ||
+        (!popup && !startsWith(name,"survival_armory_"))) {
+        if (popup) return open(seat,name,cursor);
+        return reinterpret_cast<U32(*)(U32,const char*)>(0x488FB0)(seat,name);
+    }
+    U32 index = 0;
+    while (index < 32 && !textEquals(name,reinterpret_cast<const char*(*)(U32)>(0x44AD10)(0xE9F+index))) ++index;
+    const U32 count = *reinterpret_cast<const U32*>(contextAddress+menuStackCount);
+    if (!seat || index == 32 || (count && !s.guestModal && reinterpret_cast<void*(*)(U32)>(0x547980)(contextAddress)) ||
+        !reinterpret_cast<void*(*)(U32,const char*)>(0x486990)(contextAddress,name)) {
+        rejectMenu(seat,index);
+        return 1;
+    }
+    const U32 old = s.guestModal;
+    s.guestModal = index+1;
+    if (!open(0,name,cursor)) {
+        s.guestModal = old;
+        rejectMenu(seat,index);
+    } else s.guestReplied = 0;
+    return 1;
+}
+
+extern "C" void split_close_menu(U32 seat, U32 arg, U32 popup) {
+    auto& s = *reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
+    if (twoLocalClients() && (popup || startsWith(reinterpret_cast<const char*>(arg),"survival_armory_"))) {
+        if ((seat == 1) != (s.guestModal != 0)) return;
+        if (seat == 1) {
+            reinterpret_cast<void(*)(U32,U32)>(0x52BF60)(0,1);
+            s.guestModal = 0;
+            return;
+        }
+    }
+    reinterpret_cast<void(*)(U32,U32)>(popup ? 0x52BF60 : 0x4AB920)(seat,arg);
+}
+
+// Snapshot transport acknowledges and reuses this string buffer as soon as
+// 4DDAD5 returns. Preserve guest UI requests for the next UI frame.
+static U32 guestMenuCommand(const char* text) {
+    U32 kind;
+    if (startsWith(text,"popupopen ")) { kind=1; text+=10; }
+    else if (startsWith(text,"openmenu ")) { kind=2; text+=9; }
+    else if (textEquals(text,"popupclose")) return 3u<<8;
+    else if (startsWith(text,"closemenu ")) { kind=4; text+=10; }
+    else return 0;
+    U32 index=0;
+    if (*text<'0' || *text>'9') return 0;
+    do { index=index*10+(*text++-'0'); if (index>=32) return 0; } while (*text>='0' && *text<='9');
+    const char* name=reinterpret_cast<const char*(*)(U32)>(0x44AD10)(0xE9F+index);
+    if ((kind==2 || kind==4) && !startsWith(name,"survival_armory_")) return 0;
+    return (kind<<8) | index | ((*text==' ' && text[1]) ? 0u : 0x80u);
+}
+
+extern "C" void split_receive_ui(U32 seat, const U32* packet) {
+    const U32 received = *reinterpret_cast<const volatile U32*>(GUEST_RECEIVED_SEQUENCE);
+    reinterpret_cast<void(*)(U32,const U32*)>(0x4B4FF0)(seat,packet);
+    const U32 batch = packet[1]-packet[2];
+    const U32 fresh = packet[1]-received;
+    if (seat!=1 || !twoLocalClients() || !fresh || fresh>0x7fffffffu ||
+        packet[0]>0x1400 || batch>128) return;
+    // The server can repeat an acknowledged command in a later snapshot.
+    const U32 count = fresh < batch ? fresh : batch;
+    auto& s=*reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
+    for (U32 i=0;i<count;++i) {
+        const auto off=packet[0x140C/4+((packet[1]-count+1+i)&127)];
+        if (off>=packet[0]) continue;
+        const char* text=reinterpret_cast<const char*>(packet+3)+off;
+        U32 length=0;
+        while (length<packet[0]-off && text[length]) ++length;
+        if (length==packet[0]-off) continue;
+        const U32 cmd=guestMenuCommand(text);
+        if (!cmd) continue;
+        const U32 n=__atomic_load_n(&s.postedMenu,__ATOMIC_RELAXED);
+        if (n-__atomic_load_n(&s.readMenu,__ATOMIC_ACQUIRE)>=128) continue;
+        s.guestMenuCommands[n&127]=cmd;
+        __atomic_store_n(&s.postedMenu,n+1,__ATOMIC_RELEASE);
+    }
+}
+
+extern "C" void split_dispatch_ui(U32 seat,const char* text) {
+    if (seat==1 && twoLocalClients() && guestMenuCommand(text)) return;
+    reinterpret_cast<void(*)(U32,const char*)>(0x56D4F0)(seat,text);
+}
+
+static void pollGuestMenus(MenuStorage& s) {
+    U32 read=__atomic_load_n(&s.readMenu,__ATOMIC_RELAXED);
+    const U32 end=__atomic_load_n(&s.postedMenu,__ATOMIC_ACQUIRE);
+    if (twoLocalClients()) {
+        for (;read!=end;++read) {
+            const U32 cmd=s.guestMenuCommands[read&127], kind=cmd>>8;
+            if (kind==3) { split_close_menu(1,1,1); continue; }
+            const char* name=reinterpret_cast<const char*(*)(U32)>(0x44AD10)(0xE9F+(cmd&31));
+            if (kind==4) {
+                if (s.guestModal==(cmd&31)+1) split_close_menu(1,reinterpret_cast<U32>(name),0);
+            } else if (name) split_open_menu(1,name,(cmd>>7)&1,kind==1);
+        }
+    }
+    __atomic_store_n(&s.readMenu,end,__ATOMIC_RELEASE);
+}
+
+extern "C" void split_menu_response(U32 seat, const char* text) {
+    auto& s = *reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
+    if ((seat == 1 || s.guestModal) && twoLocalClients() && startsWith(text,"cmd mr ")) {
+        // The native Cbuf strips the command prefix and newline before forwarding.
+        char reply[64];
+        U32 n = 0;
+        text += 4;
+        while (text[n] && text[n]!='\n' && n+1<sizeof(reply)) { reply[n]=text[n]; ++n; }
+        reply[n]=0;
+        sendMenuReply(1,reply);
+        s.guestReplied=1;
+        return;
+    }
+    reinterpret_cast<void(*)(U32,const char*)>(0x457C90)(seat,text);
+}
+#endif
+
 extern "C" void prepare_specops_menu(void* context, Byte* menu) {
     if (reinterpret_cast<U32>(context) != contextAddress || !menu) return;
     auto& storage = *reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
@@ -1762,6 +1905,7 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
     if (menu == storage.profile) {
         ++storage.profileOpens;
         storage.deleteConfirmArmed = 0;
+        loadProfileDb(storage);
         syncActiveProfileMirror(storage);
         refreshProfileLabels(storage);
     }
@@ -1780,6 +1924,7 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
             menu == storage.missions || menu == storage.survivalSetup || menu == storage.missionSetup) {
         if (menu == storage.lobby) ++storage.lobbyOpens;
         storage.splitSessionActive = 1;
+        storage.pendingMapInput = menu == storage.survivalSetup || menu == storage.missionSetup;
     }
     const char* mname = field<const char*>(menu, 4);
     if (textEquals(mname, "main_selection") || textEquals(mname, "popmenu_specops_survival") ||
@@ -1871,6 +2016,9 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
 
 extern "C" void poll_specops_join() {
     auto& storage = *reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
+#ifdef GUEST_INPUT_ADDRESS
+    pollGuestMenus(storage);
+#endif
     const auto* context = reinterpret_cast<const Byte*>(contextAddress);
     const U32 count = field<U32>(context, menuStackCount);
 
@@ -1889,6 +2037,26 @@ extern "C" void poll_specops_join() {
     }
 
 #ifdef GUEST_INPUT_ADDRESS
+    // Noninteractive HUD overlays can remain on the PC stack after Escape.
+    if (storage.guestModal && (!twoLocalClients() || !count ||
+            !reinterpret_cast<void*(*)(U32)>(0x547980)(contextAddress))) {
+        if (twoLocalClients()) {
+            if (!storage.guestReplied) rejectMenu(1,storage.guestModal-1);
+            reinterpret_cast<void(*)(U32,U32)>(0x53ADA0)(0,~0x10u);
+        }
+        storage.guestModal=0;
+    }
+    if (!storage.splitSessionActive) storage.pendingMapInput = 0;
+    if (storage.pendingMapInput && count == 0 && storage.joinedPad &&
+            *reinterpret_cast<const U32*>(P1_KEYCATCHERS_ADDRESS + 8) == 6 &&
+            *reinterpret_cast<const U32*>(P1_KEYCATCHERS_ADDRESS + 0x188 + 8) == 6 &&
+            *reinterpret_cast<const U32*>(0x1E02B0C) == 4) {
+        // The loading transition can empty the menu stack but leave KEYCATCH_UI
+        // set. Use the same masked release as the native closeingame handler.
+        storage.pendingMapInput = 0;
+        using RemoveKeyCatcher = void (__cdecl *)(U32, U32);
+        reinterpret_cast<RemoveKeyCatcher>(0x53ADA0)(0, ~0x10u);
+    }
     // Run unified native Xbox & PlayStation P1 controller polling across EVERY UI menu from boot!
     U32 unifiedMask = 0u;
     const bool anyUiOpen = (count > 0 && count <= 16) ||
@@ -1897,7 +2065,9 @@ extern "C" void poll_specops_join() {
         using UnifiedInputFn = U32 (__cdecl *)(void*, void*, void*, void*, U32, U32, U32, void*);
         U32 navFlags = 0xA0000000u | 2u; // menu-wide controller mode + uiOpen
         if (joining && !inRoom) navFlags |= 1u;
-        if (storage.splitSessionActive) navFlags |= 8u;
+        if (storage.splitSessionActive || storage.guestModal) navFlags |= 8u;
+        if (storage.guestModal) navFlags |= 16u;
+        if (twoLocalClients()) navFlags |= 8u | 32u;
         unifiedMask = reinterpret_cast<UnifiedInputFn>(GUEST_INPUT_ADDRESS)(
             nullptr, nullptr, nullptr,
             reinterpret_cast<void*>(GUEST_INPUT_STATE_ADDRESS),
@@ -1907,18 +2077,12 @@ extern "C" void poll_specops_join() {
 
     if (storage.status != 4) return;
 
-    // Periodically mirror native .stat updates to the active profile safely (every 2s)
-    using GetTicks = U32 (__attribute__((stdcall)) *)();
-    const U32 now = api<GetTicks>(0x7E224C)();
-    if (now - storage.lastMirrorTick >= 2000u) {
-        storage.lastMirrorTick = now;
-        syncActiveProfileMirror(storage);
-    }
-
     if (!count || count > 16) {
         storage.profilePending = false;
         return;
     }
+
+    // Progress is mirrored on profile/menu transitions, never from the UI frame loop.
     if (storage.profilePending) {
         if (!inSpecOps || showingProfile) {
             storage.profilePending = false;
@@ -1934,6 +2098,8 @@ extern "C" void poll_specops_join() {
     }
     if (!joining && !inRoom) return;
 
+    using GetTicks = U32 (__attribute__((stdcall)) *)();
+    const U32 now = api<GetTicks>(0x7E224C)();
     if (now - storage.lastPoll < 16u) return;
     storage.lastPoll = now;
     ++storage.padPolls;
@@ -1983,9 +2149,9 @@ extern "C" void poll_specops_join() {
         if (joining && !inRoom && backKeyPressed) storage.joinedPad = 0;
     } else {
         storage.joinedPad = admitUnifiedPad(oldPad, storage.sampledMask, storage.pressedMask,
-                                            connected, pressed, joining && !inRoom);
+                                            connected, pressed, focused && joining && !inRoom);
         const U32 ob = slotToBit(oldPad);
-        if (joining && !inRoom && oldPad && ob < 8u && ((backPressed & ~storage.backPressedMask) & (1u << ob))) {
+        if (focused && joining && !inRoom && oldPad && ob < 8u && ((backPressed & ~storage.backPressedMask) & (1u << ob))) {
             storage.joinedPad = 0;
         }
         if (joining && !inRoom && storage.joinedPad == 0 && tabPressed) {
@@ -2003,7 +2169,7 @@ extern "C" void poll_specops_join() {
     const bool padContinue = oldPad != 0 && oldPad != keyboardSeat && storage.joinedPad == oldPad &&
                              ob < 8u && ((newPresses & (1u << ob)) != 0);
     const bool keyboardContinue = oldPad == keyboardSeat && storage.joinedPad == keyboardSeat && tabPressed;
-    if (joining && !inRoom && (padContinue || keyboardContinue)) {
+    if (focused && joining && !inRoom && (padContinue || keyboardContinue)) {
         using RunAction = void (*)(const Byte*, Byte*, const HandlerSet*);
         reinterpret_cast<RunAction>(0x61D050)(context, storage.joinContinue, storage.continueToLobby);
     }

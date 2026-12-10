@@ -1,33 +1,23 @@
 #!/usr/bin/env python3
 """Build the standalone Windows XP - Windows 11 MW3 Native Split Screen installer."""
 
+import argparse
 from pathlib import Path
 import hashlib
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 import pefile
 
 ROOT = Path(__file__).resolve().parent.parent
 INST_DIR = Path(__file__).resolve().parent
-STAGED = ROOT / "Resolved second view lab" / "staged-full-fix-manual"
 OUTPUT_EXE = ROOT / "MW3_Native_SplitScreen_Setup.exe"
-
-LLVM_BIN = Path(
-    r"C:\Users\DiegoPorro\AppData\Local\Microsoft\WinGet\Packages"
-    r"\MartinStorsjo.LLVM-MinGW.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe"
-    r"\llvm-mingw-20261020-ucrt-x86_64\bin"
-)
-CLANGXX = LLVM_BIN / "i686-w64-mingw32-clang++.exe"
-WINDRES = LLVM_BIN / "i686-w64-mingw32-windres.exe"
-
+STOCK_SHA256 = "91948eeeab3338f8855f8d03d26f9f0e934cbcd7f21d26b80211ed4c7d650397"
 PAYLOAD_MAGIC = 0x5033574D  # "MW3P"
-FILES_TO_PACK = [
-    ("iw5sp.exe", STAGED / "iw5sp.exe", 1),   # bit 0 = core patched executable
-    ("splash.bmp", STAGED / "splash.bmp", 2), # bit 1 = required runtime asset
-    ("logo.bmp", STAGED / "logo.bmp", 2),     # bit 1 = required runtime asset
-]
+
 
 ALLOWED_XP_DLLS = {
     "kernel32.dll",
@@ -40,34 +30,20 @@ ALLOWED_XP_DLLS = {
 }
 
 
-def build_payload(payload_path: Path) -> None:
-    entries = []
-    blobs = []
-    header_size = 16
-    entry_size = 64 + 4 + 4 + 4 + 4 + 32  # 112 bytes
-    data_offset = header_size + len(FILES_TO_PACK) * entry_size
-
-    for rel_name, src_path, flags in FILES_TO_PACK:
-        if not src_path.is_file():
-            raise FileNotFoundError(f"Missing payload source file: {src_path}")
-        raw = src_path.read_bytes()
-        sha = hashlib.sha256(raw).digest()
-        comp_obj = zlib.compressobj(level=9, method=zlib.DEFLATED, wbits=-15)
-        comp = comp_obj.compress(raw) + comp_obj.flush()
-        rel_bytes = rel_name.encode("ascii")
-        if len(rel_bytes) >= 64:
-            raise ValueError(f"Path too long: {rel_name}")
-        entries.append((rel_bytes.ljust(64, b"\0"), flags, len(raw), len(comp), data_offset, sha))
-        blobs.append(comp)
-        data_offset += len(comp)
-        print(f"  Packed {rel_name:12s} raw={len(raw):>8d} -> deflate={len(comp):>8d} sha256={sha.hex()[:16]}...")
-
-    with payload_path.open("wb") as f:
-        f.write(struct.pack("<4I", PAYLOAD_MAGIC, 1, len(entries), 0))
-        for rel_padded, flags, raw_sz, comp_sz, off, sha in entries:
-            f.write(struct.pack("<64s4I32s", rel_padded, flags, raw_sz, comp_sz, off, sha))
-        for b in blobs:
-            f.write(b)
+def build_payload(payload_path: Path, stock_path: Path, patched_path: Path) -> None:
+    stock, patched = stock_path.read_bytes(), patched_path.read_bytes()
+    stock_hash = hashlib.sha256(stock).digest()
+    if stock_hash.hex() != STOCK_SHA256 or len(patched) <= len(stock):
+        raise ValueError("Expected the supported stock executable and a larger patched build")
+    patched_hash = hashlib.sha256(patched).digest()
+    delta = bytearray(patched)
+    for index, value in enumerate(stock):
+        delta[index] ^= value
+    compressor = zlib.compressobj(level=9, wbits=-15)
+    data = compressor.compress(delta) + compressor.flush()
+    header = struct.pack("<4I32s32s", PAYLOAD_MAGIC, 2, len(stock), len(patched), stock_hash, patched_hash)
+    payload_path.write_bytes(header + data)
+    print(f"Packed {len(data):,} bytes of differences; patched SHA-256: {patched_hash.hex()}")
 
 
 def verify_xp_pe(exe_path: Path) -> None:
@@ -104,23 +80,42 @@ def verify_xp_pe(exe_path: Path) -> None:
 
 
 def main() -> int:
-    payload_bin = INST_DIR / "payload.bin"
-    res_obj = INST_DIR / "installer_res.o"
-    cpp_obj = INST_DIR / "installer.o"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stock", type=Path)
+    parser.add_argument("patched", type=Path)
+    parser.add_argument("--output", type=Path, default=OUTPUT_EXE)
+    args = parser.parse_args()
+    compiler = shutil.which("i686-w64-mingw32-clang++")
+    windres = shutil.which("i686-w64-mingw32-windres")
+    if not compiler or not windres:
+        parser.error("Add the LLVM-MinGW bin directory to PATH")
+    with tempfile.TemporaryDirectory() as directory:
+        build(Path(directory), args.stock, args.patched, args.output.resolve(), compiler, windres)
+    return 0
+
+
+def build(work: Path, stock: Path, patched: Path, output: Path, compiler: str, windres: str) -> None:
+    payload_bin = work / "payload.bin"
+    res_obj = work / "installer_res.o"
+    cpp_obj = work / "installer.o"
+    resources = work / "installer.rc"
+    shutil.copyfile(INST_DIR / "installer.rc", resources)
+    manifest = (INST_DIR / "installer.manifest").read_text(encoding="utf-8")
+    (work / "installer.manifest").write_bytes(manifest.encode("utf-8"))
 
     print("1. Packing and compressing payload...")
-    build_payload(payload_bin)
+    build_payload(payload_bin, stock, patched)
 
     print("2. Compiling Win32 resources (manifest + compressed payload)...")
     subprocess.run(
-        [str(WINDRES), "-I", str(INST_DIR), str(INST_DIR / "installer.rc"), "-O", "coff", "-o", str(res_obj)],
+        [windres, "-I", str(work), str(resources), "-O", "coff", "-o", str(res_obj)],
         check=True,
     )
 
     print("3. Compiling freestanding Win32 XP-11 installer (zero CRT)...")
     subprocess.run(
         [
-            str(CLANGXX),
+            compiler,
             "-Os",
             "-m32",
             "-fno-exceptions",
@@ -142,11 +137,12 @@ def main() -> int:
     print("4. Linking standalone PE32 (subsystem 5.01 / Windows XP)...")
     subprocess.run(
         [
-            str(CLANGXX),
+            compiler,
             "-m32",
             "-nostdlib",
             "-s",
             "-Wl,--subsystem,windows:5.01",
+            "-Wl,--no-insert-timestamp",
             "-Wl,--major-os-version=5",
             "-Wl,--minor-os-version=1",
             "-Wl,--major-subsystem-version=5",
@@ -163,18 +159,13 @@ def main() -> int:
             "-lole32",
             "-luuid",
             "-o",
-            str(OUTPUT_EXE),
+            str(output),
         ],
         check=True,
     )
 
-    # Clean intermediate build objects
-    for tmp in (payload_bin, res_obj, cpp_obj):
-        tmp.unlink(missing_ok=True)
-
     print("5. Auditing PE headers & XP import table...")
-    verify_xp_pe(OUTPUT_EXE)
-    return 0
+    verify_xp_pe(output)
 
 
 if __name__ == "__main__":

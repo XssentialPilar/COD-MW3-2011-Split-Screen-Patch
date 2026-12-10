@@ -1,7 +1,7 @@
 # MW3 Native Split Screen (Call of Duty: Modern Warfare 3 — 2011)
 
 > [!WARNING]
-> **Early Pre-Alpha / Experimental Project (`v0.3.0-prealpha`)**
+> **Early Pre-Alpha / Experimental Project (`v0.2.1`)**
 > This project is in active early development. Many features are still incomplete and bugs may remain (additional Special Ops Missions, Campaign/Multiplayer support, further AI/HUD polish). Install for testing purposes only. The included standalone installer automatically backs up your original files and lets you restore your game in one click.
 
 Native local split-screen support for the PC edition of *Call of Duty: Modern Warfare 3* (`iw5sp.exe`, 2011), enabling two local players to play cooperatively with independent entities, cameras, controllers/inputs, spatial audio, profiles, and aspect-accurate 2D HUDs inside a single game window.
@@ -10,12 +10,16 @@ Native local split-screen support for the PC edition of *Call of Duty: Modern Wa
 
 ## Download & Installation
 
-Download **`MW3_Native_SplitScreen_Setup.exe`** from the [**Releases**](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/latest) page and run it against your *Call of Duty: Modern Warfare 3* (2011) installation folder.
+Download **`MW3_Native_SplitScreen_Setup.exe`** from the [**v0.2.1 release**](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/tag/v0.2.1) and run it against your *Call of Duty: Modern Warfare 3* (2011) installation folder.
 
 - **OS Compatibility:** **Windows XP (SP2/SP3) through Windows 11** (native 32-bit x86 PE32 installer, subsystem `5.01`, zero CRT / VCRUNTIME / .NET dependencies).
-- **Game Edition Compatibility:** Works with any PC edition of MW3 2011 (Steam, retail disc, or portable/repack copies). Your `steam_api.dll`, `main/`, `zone/`, and language files are left untouched.
+- **Supported game build:** The installer applies a binary delta to the original PC executable identified by the SHA-256 below. For upgrades it can use a matching original in `mw3_splitscreen_backup`. Keep the game's `splash.bmp` and `logo.bmp` in the installation directory or in that backup.
 - **12 Built-in Installer Languages:** English, Español, Português, Français, Deutsch, Italiano, Русский, Polski, Türkçe, 日本語, 한국어, and 中文 (简体) — auto-detected from Windows or selectable on the first screen.
-- **Safe Backup & 1-Click Restore:** Automatically backs up your original `iw5sp.exe` into `mw3_splitscreen_backup\`, verifies SHA-256 checksums before writing, ensures `splash.bmp` and `logo.bmp` are present (preventing `mss32.dll` `0xC000001D` crashes), creates updated launch shortcuts (`+set splitscreen 1`), and installs `MW3_SplitScreen_Uninstall.exe` to restore your original game at any time.
+- **Backup and restore:** Setup verifies the original and resulting executable, keeps a backup, and offers launch shortcuts and an uninstaller. Missing startup bitmaps can be restored from the local backup.
+
+## What changed in 0.2.1
+
+Both local players now retain their own movement history for drawing the other player between simulation updates. During split-screen gameplay, the frame limiter counts a completed pair of views. In a Resistance test at 1920 × 1200 with `com_maxfps 60`, the median interval between scene submissions for each player fell from 32 ms to 16 ms. In a separate continuous-movement test, repeated teammate positions fell from about 79% to zero in both views. Hardware and map coverage are listed below.
 
 ---
 
@@ -34,7 +38,7 @@ Download **`MW3_Native_SplitScreen_Setup.exe`** from the [**Releases**](https://
 
 ---
 
-## Implemented Architecture & Fixes (`v0.3.0-prealpha`)
+## Implemented Architecture & Fixes (`v0.2.1`)
 
 ### 1. Memory Relocation & Dual Local Clients (`build_input_test.py`)
 Stock `iw5sp.exe` allocates contiguous single-player structures where Player 2's computed offsets collide with unrelated engine dvars and console command nodes (`cl_noprint`, `cl_anglespeedkey`, `m_vehMouseSteerSensitivity`, `cl_shownet`, `coopNameFontSize`, `cg_fovMin`, and `aim_target_sentient_radius`). The patch appends a zero-initialized `.iw5in` data section and a self-contained `.iw5pr` x86 code section, cleanly separating all per-client state:
@@ -50,29 +54,28 @@ Stock `iw5sp.exe` allocates contiguous single-player structures where Player 2's
 | View perturbation state, counters & history | 21 | `0x02873000` | `0x02873348` |
 | Aim target sentient state | — | `0x02875000` | `0x02875E60` |
 
-### 2. Synchronized Single-`Present()` Compositor, Zero SlowMotion & Performance (`split_view_present.cpp`, `0x691EE2`)
-- **Single Synchronized `Present()` (`0x691EE2 -> 0x691F25`):** Camera 0 captures cleanly into its offscreen GPU target and returns `skip_present`, eliminating the intermediate D3D9 `Present()` VSync half-frame stall and 2–3 redundant `StretchRect` blits. Camera 1 composites both halves and presents once per camera pair.
-- **Anti-SlowMotion Timing (`.Lsplit_setup_timing`):** Automatically uncaps `com_maxfps = 0`, enforces `com_maxFrameTime >= 125`, and restores saved values when returning to Solo/Menu play.
-- **Fast-Path & Snapshot Deduplication:** Skips 44 KB redundant `GUEST_SNAPSHOT` copies when Player 2's command clock has not advanced and preserves the zero-copy P1 fast path (`P1_FASTPATH_FLAG`).
-- **MSAA Safe Compositing:** Resolves multi-sampled surfaces through `ViewCache::resolved` with clean resource teardown on D3D9 device reset/shutdown (`0x67A560`).
+The native `cg_t` map, ownership of first-person weapon models and local Resistance test results are documented in [the player context map](MAPA_CONTEXTO_JUGADORES.md).
+
+### 2. Split rendering and presentation (`split_render_targets.hpp`, `split_view_present.cpp`)
+
+Each scene draws into a viewport with its own half-height. The compositor copies those rows and presents once per pair. Odd heights assign the remaining row to P2. Multisampled surfaces require a full resolve before the compositor samples the drawn rows. Full-sized post-processing surfaces remain allocated.
 
 ### 3. Complete Solo Play Decoupling (`specops_menu_probe.cpp`, `.Lg_init_local_coop`)
 - `.Lg_init_local_coop` (`0x515FBC`) strictly gates dual-player mode on the explicit `"splitscreen"` dvar (`0x8441DC`) or active Split Screen menu state (`splitSessionActive` at `MENU_DATA + 64`).
-- Entering `main_selection`, Solo menus (`popmenu_specops_survival`, `popmenu_specops_mission`, `popup_modechoice_simple`), or clicking Solo Play clears `splitSessionActive = 0` and restores single-player `[0x9310F0] = 1` + `g_singleplayerAntilag = 1`.
+- Entering `main_selection`, Solo menus (`popmenu_specops_survival`, `popmenu_specops_mission`, `popup_modechoice_simple`), or clicking Solo Play clears `splitSessionActive = 0` and restores single-player `[0x9310F0] = 1`.
 
-### 4. Complete Dual-Camera 3D Spatial Audio (`split_audio_hud.cpp`)
-- Maintains an isolated 60-byte `GUEST_LISTENER` for Camera 2 in `.iw5in` while leaving stock `g_snd.listeners[0]` untouched.
-- Hooks all 8 core 3D distance, panning, attenuation, range, voice-stealing, and reset paths — `SND_GetListenerDistSq` (`0x5381E0`), `SND_3DUpdate` (`0x4C72F0`), `SND_3DPan` (`0x47FD40`), `SND_Attenuate` (`0x4147AB`), `SND_GetChannelVolume` (`0x62D3B0`), `SND_StartAliasSample` (`0x6B269A`), `SND_IsInRange` (`0x6B2BFC`), `SND_StopOldest` (`0x6B23B7`), and `SND_ResetListener` (`0x48F0F0`) — using exact Euclidean nearest-listener selection and matrix transformation so both cameras hear uninterrupted, zero-desync 3D sound.
+### 4. Dual-camera spatial audio (`split_spatial_audio.cpp`)
+
+Both local players publish a listener pose. The audio module computes each listener’s contribution to the output and combines the speaker levels for the sound channel.
 
 ### 5. Real-Time Shooting, Close-Range Hitboxes & P2 Visibility (`0x6528C7`)
-- Disables `g_singleplayerAntilag` (`0x12CFB70`) during split screen (restored in Solo) to prevent close-range snapshot rewind desync against nearby AI targets, and removes legacy P2 command throttles.
+- Bypasses the paired native rewind and restore calls for two local players in Special Ops. The original dvar remains under engine control.
 - Overlays real-time P2 `viewangles` during Camera 2 rendering (`.Loverlay_p2_aim`) while respecting scripted `tagInfo` links.
-- Patches `SV_AddEntitiesToSnapshot` (`0x6528C7`) so Client 0 snapshots include Player 2 (`entity 1+`) with a valid player-rigged XModel (`mp_body_delta_elite_assault_bb`) and live damage/AI targeting.
+- Preserves the native snapshot filter for local players. The local scene module submits each teammate’s body to the other player’s view and excludes the camera owner’s body.
 
-### 6. Universal Aspect-Ratio 2D UI & Split-Screen HUD (`split_audio_hud.cpp`, `0x583F62`, `0x67A0AE`)
-- Fixes `ScreenPlacement` structure size to exact **`0x6C`** (`108` bytes), preventing memory corruption of `dvar_t* safeArea_horizontal` (`0xB4DCFC`).
-- Replaces stock 3-way renderer aspect snapping (`0x67A0AE`) with exact display width/height ratio clamping `[0.75, 4.0]` (`R_ConfigureRenderer`) and hooks `ScrPlace_SetupFloatViewport` (`0x583F62`) so every 2D menu, Solo HUD, and split-screen overlay maintains true **1:1 non-stretched proportions** across `4:3`, `5:4`, `16:10`, `16:9`, `21:9`, `32:9`, and arbitrary window sizes.
-- Tight edge docking (`1.5%` / `1.8%` margins) anchors split-screen HUD elements to half-screen boundaries with readable scaling (`1.14x` clamped to safe screen bounds).
+### 6. Per-player HUD placement (`split_hud_placement.cpp`)
+
+The active rendering thread selects the current seat’s two 108-byte `ScreenPlacement` structures. Virtual-to-real HUD scale is uniform in both axes. Each seat uses its own viewport height and the native safe-area settings. Unscoped rendering uses the original placements.
 
 ### 7. Native Xbox & PlayStation Controller Engine + P2 Keyboard Isolation (`split_guest_input.cpp`)
 - Unified **XInput** (Xbox 360 / One / Series X|S) + **Sony HID / DirectInput (`winmm.dll`, `VID 0x054C`)** support for DualShock 3, DualShock 4, and DualSense PS5 (USB & Bluetooth) with automatic L2/R2 rest-baseline trigger calibration.
@@ -81,7 +84,7 @@ Stock `iw5sp.exe` allocates contiguous single-player structures where Player 2's
 
 ### 8. Live `LiveStorage` Special Ops Profile Manager (`specops_menu_probe.cpp`)
 - Automatically opens when entering **Special Ops**, offering **Use**, **Switch**, **Create**, and **Delete** (2-step confirmed) local profiles.
-- Syncs directly with live engine `LiveStorage_SaveStats` (`0x484990`), `LiveStorage_ReadStats` (`0x4E7BB0`), and `LiveStorage_ResetStats` (`0x49F900`, groups `0` & `1`), persisting atomic checksummed `players2\mw3ss_profiles\profiles.dat` (+ `.bak`) and mirroring all 6 `%s_%I64x.stat` / `.bak_` save files without leaking progress between profiles.
+- The profile store snapshots up to eight native files (main and groups 0_0, 0_5, 0_6, each with a backup). A journal protects switches and the native stats reader handles existing and empty profiles. It verifies the payloads before restoring them.
 
 ---
 
@@ -93,15 +96,15 @@ All patch offsets are validated against the fixed-base (`0x400000`) x86 PE32 bui
 | --- | --- | --- |
 | Stock `iw5sp.exe` | PE32 x86 (`0x400000`) | `91948eeeab3338f8855f8d03d26f9f0e934cbcd7f21d26b80211ed4c7d650397` |
 | Stock `iw5mp.exe` | PE32 x86 (`0x400000`) | `741ea53ee4d2693f006383f23eeecbfc316447df16d713bc15921b0a1cb9f067` |
-| Patched `iw5sp.exe` (`v0.3.0-prealpha`) | PE32 x86 (`0x400000`) | `786a783ce0286e7871ce24fa70da31da4cb8bcfba3b37fe8f8f49c2df1cac612` |
-| `MW3_Native_SplitScreen_Setup.exe` (`v0.3.0-prealpha`) | PE32 x86 (Subsys `5.01`, XP–11) | `674494451f6b7483c7f22d6fed0feed1db951c6d3c3c2b761b85cc0aa19264ee` |
+| Patched `iw5sp.exe` (`v0.2.1`) | PE32 x86 (`0x400000`) | `c834011b0ef81aca43908fc7bce2d50b37317e3919097aac0cd9e975d9e533e7` |
+| `MW3_Native_SplitScreen_Setup.exe` (`v0.2.1`) | PE32 x86 (Subsys `5.01`, XP–11) | `0f1c7f83437f3ee608b32c92f87ecba0c945d21ffc483cf05476dae26edcc911` |
 
 ---
 
 ## Building from Source
 
 ### Prerequisites
-- Python 3.10+ with `pefile` (`pip install pefile`)
+- Python 3.10+ with `pefile` for building and `unicorn` for x86 regression tests (`pip install pefile unicorn`)
 - [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw) (`i686-w64-mingw32-clang++`, `i686-w64-mingw32-windres`, `ld.lld`) on `PATH`
 - A clean copy of stock `iw5sp.exe` matching the verified SHA-256 above (read-only; never modified in place)
 
@@ -114,9 +117,10 @@ i686-w64-mingw32-clang++ -std=c++20 -O2 -Wall -Wextra -Werror -static split_scre
 
 ### 2. Build the Patched `iw5sp.exe` into an Isolated Staging Folder
 ```powershell
+New-Item -ItemType Directory -Force .\staging | Out-Null
 python .\build_input_test.py `
   "C:\Path\To\Stock\MW3\iw5sp.exe" `
-  ".\Resolved second view lab\staged-full-fix-manual\iw5sp.exe" `
+  ".\staging\iw5sp.exe" `
   --command-queues --connection-state --client-state --two-player-probe `
   --interface-state --guard-interface-events --primary-hud-probe `
   --local-entities --view-state --target-state --second-command-probe `
@@ -124,11 +128,15 @@ python .\build_input_test.py `
 ```
 
 ### 3. Build the Standalone Windows XP–11 Installer
-Ensure `iw5sp.exe`, `splash.bmp`, and `logo.bmp` are present in `Resolved second view lab\staged-full-fix-manual\`, then run:
+From the repository root, run the runtime tests and build the installer from the original and freshly built executables.
+
 ```powershell
-python .\installer\build_installer.py
+python .\test_split_player_context.py .\staging\iw5sp.exe
+python .\test_split_runtime.py .\staging\iw5sp.exe
+python .\installer\build_installer.py "C:\Path\To\Stock\MW3\iw5sp.exe" ".\staging\iw5sp.exe"
 ```
-This compiles `installer\installer.cpp` with `-nostdlib` (subsystem `5.01`), compresses the payload with raw DEFLATE + SHA-256 manifests, embeds the XP–11 manifest, and audits the PE import table to guarantee zero non-XP or CRT dependencies.
+
+The installer embeds a compressed delta and SHA-256 hashes of the input and output. It uses the game's existing startup bitmaps. The build script verifies the installer's PE32 headers and DLL import list.
 
 Silent CLI switches supported by `MW3_Native_SplitScreen_Setup.exe`:
 - `/S /D="C:\Path\To\MW3"` — Silent install

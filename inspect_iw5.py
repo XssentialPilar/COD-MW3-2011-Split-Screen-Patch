@@ -113,7 +113,7 @@ class ClientReference(NamedTuple):
     assembly: str
 
 
-def client_references(path):
+def client_references(path, regions=CLIENT_REGIONS):
     """Read decoded operands. An operand can be a bound or an address."""
     instruction = re.compile(r"^\s*([0-9a-f]+):\s+((?:[a-f0-9]{2}\s+)+)(.*)$")
     literal = re.compile(r"\b0x([0-9a-f]{6,8})\b")
@@ -136,7 +136,7 @@ def client_references(path):
         seen = set()
         for operand in literal.finditer(asm):
             target = int(operand[1], 16)
-            region = next((label for label, start, end in CLIENT_REGIONS
+            region = next((label for label, start, end in regions
                            if start <= target < end), None)
             is_bound = (instruction_va, target) in CONNECTION_LOOP_BOUNDS
             if not (region or is_bound) or target in seen or struct.pack("<I", target) not in raw:

@@ -30,19 +30,21 @@ struct SpawnTelemetry {
     float lastX;
     float lastY;
     float lastZ;
+    struct WorldModel { U32 model, active, stowed; } weapons[2];
 };
-static_assert(sizeof(SpawnTelemetry) == 24);
+static_assert(sizeof(SpawnTelemetry) == 48);
 
 namespace {
 
 constexpr U32 G_ENTITIES_BASE = 0x1197AD8u;
 constexpr U32 G_ENTITY_STRIDE = 0x270u;
-constexpr U32 MAX_GENTITIES = 1024u;
 constexpr U32 MAX_PLAYERS = 4u;
 constexpr U32 LEVEL_TIME_ADDR = 0x1397F04u;
 constexpr U32 LEVEL_MAXCLIENTS_ADDR = 0x1397EFCu;
 constexpr U32 PLAYER_BOUNDS_ADDR = 0x870F60u;
 constexpr U32 TRACE_MASK_PLAYER = 0x02810011u;
+constexpr U32 TRACE_MASK_SHOT = 0x02806831u;
+constexpr unsigned short ENTITYNUM_WORLD = 1022u;
 
 constexpr U32 ENT_OFF_LINKED = 0xB4u;
 constexpr U32 ENT_OFF_ORIGIN = 0xECu;
@@ -50,8 +52,11 @@ constexpr U32 ENT_OFF_CLIENT = 0x10Cu;
 constexpr U32 ENT_OFF_SENTIENT = 0x114u;
 constexpr U32 ENT_OFF_HEALTH = 0x150u;
 constexpr U32 ENT_OFF_TAGINFO = 0x1D4u;
+constexpr U32 ENT_OFF_MODEL = 0x25Cu;
 
 constexpr U32 CLIENT_OFF_ORIGIN = 0x1Cu;
+constexpr U32 CLIENT_OFF_WEAPON = 0x330u;
+constexpr U32 CLIENT_OFF_STOWED_WEAPON = 0xAF44u;
 constexpr U32 SENTIENT_OFF_ORIGIN = 0x14u;
 
 using TraceFn = void (__attribute__((cdecl)) *)(TraceResult*, const float*, const float*,
@@ -71,16 +76,6 @@ bool isFiniteFloat(float v) {
 
 float absF(float v) {
     return v < 0.0f ? -v : v;
-}
-
-float sqrtApprox(float x) {
-    if (x <= 0.0f) return 0.0f;
-    float r = x;
-    if (r < 1.0f) r = 1.0f;
-    for (int i = 0; i < 10; ++i) {
-        r = 0.5f * (r + x / r);
-    }
-    return r;
 }
 
 // Fast quadrant-accurate atan2 in degrees [-180, 180].
@@ -136,47 +131,104 @@ bool farFromEarlierPlayers(U32 slot, const float* pos, float minDistSq) {
     return true;
 }
 
-void runCapsuleTrace(TraceResult& tr, const float* start, const float* end, int passEnt) {
+void runMaskTrace(TraceResult& tr, const float* start, const float* end, int passEnt, U32 mask) {
     zeroMem(reinterpret_cast<U32*>(&tr), sizeof(TraceResult) / 4u);
     const auto traceFn = reinterpret_cast<TraceFn>(0x484370u);
     const void* bounds = reinterpret_cast<const void*>(PLAYER_BOUNDS_ADDR);
-    traceFn(&tr, start, end, bounds, passEnt, static_cast<int>(TRACE_MASK_PLAYER));
+    traceFn(&tr, start, end, bounds, passEnt, static_cast<int>(mask));
 }
 
-bool validateSpot(float x, float y, float refZ, int passEnt, float* outPos) {
+void runCapsuleTrace(TraceResult& tr, const float* start, const float* end, int passEnt) {
+    runMaskTrace(tr, start, end, passEnt, TRACE_MASK_PLAYER);
+}
+
+void syncPlayerWorldWeapon(U32 slot, SpawnTelemetry* tel) {
+    if (slot >= 2u || !tel) return;
+    const U8* ent = entityPtr(slot);
+    const U32 client = *reinterpret_cast<const U32*>(ent + ENT_OFF_CLIENT);
+    const U32 model = *reinterpret_cast<const unsigned short*>(ent + ENT_OFF_MODEL);
+    auto& last = tel->weapons[slot];
+    if (!client || !model) { last = {}; return; }
+    // 5BBFDF–5BC013 selects the third-person weapon, including scripted models.
+    const U32 overrideWeapon = *reinterpret_cast<const U32*>(client + 0xAD6C);
+    const U32 activeWeapon = ((*reinterpret_cast<const U8*>(client + 0x334) & 0x80) && (overrideWeapon & 255))
+        ? overrideWeapon : *reinterpret_cast<const U32*>(client + CLIENT_OFF_WEAPON);
+    const auto* stowed = reinterpret_cast<const U32*>(client + CLIENT_OFF_STOWED_WEAPON);
+    if (model != last.model || activeWeapon != last.active || *stowed != last.stowed) {
+        using UpdatePlayerDObjFn = void (__cdecl *)(U32);
+        reinterpret_cast<UpdatePlayerDObjFn>(0x5BBEA0u)(slot);
+        last = {model, activeWeapon, *stowed};
+    }
+}
+
+bool validateSpot(float x, float y, float refZ, int passEnt, float* outPos,
+                  const float* p0, bool requireWorldFloor, bool requireLOS) {
     TraceResult tr;
-    const float start[3] = {x, y, refZ + 64.0f};
-    const float end[3] = {x, y, refZ - 256.0f};
+    const float start[3] = {x, y, refZ + 28.0f};
+    const float end[3] = {x, y, refZ - 64.0f};
     runCapsuleTrace(tr, start, end, passEnt);
     if (tr.allsolid || tr.startsolid || tr.fraction >= 0.99f || tr.fraction <= 0.01f) {
         return false;
     }
-    if (tr.normal[2] < 0.72f) {
+    if (tr.normal[2] < 0.85f) {
         return false;
     }
-    const float floorZ = start[2] + (end[2] - start[2]) * tr.fraction + 2.0f;
+    if (requireWorldFloor && tr.hitId != ENTITYNUM_WORLD) {
+        return false;
+    }
+    const float floorZ = start[2] + (end[2] - start[2]) * tr.fraction + 1.0f;
+    if (absF(floorZ - refZ) > 24.0f) {
+        return false;
+    }
 
-    // Confirm standing capsule clearance from floorZ to floorZ + 4.
-    const float standStart[3] = {x, y, floorZ};
-    const float standEnd[3] = {x, y, floorZ + 4.0f};
+    // Confirm standing capsule clearance from floorZ + 1 to floorZ + 12.
+    const float standStart[3] = {x, y, floorZ + 1.0f};
+    const float standEnd[3] = {x, y, floorZ + 12.0f};
     runCapsuleTrace(tr, standStart, standEnd, passEnt);
     if (tr.allsolid || tr.startsolid || tr.fraction < 1.0f) {
         return false;
     }
 
-    // Require at least 2 horizontally open cardinal directions (48 units clear) so we don't spawn inside tight alcoves.
+    // Umbrella / awning / canopy headroom check using TRACE_MASK_SHOT over the standing column
+    // plus 4 horizontal offset rays so player never spawns under cafe umbrellas or low ledges.
+    const float headStart[3] = {x, y, floorZ + 16.0f};
+    const float headEnd[3] = {x, y, floorZ + 96.0f};
+    runMaskTrace(tr, headStart, headEnd, passEnt, TRACE_MASK_SHOT);
+    if (tr.startsolid || tr.allsolid || tr.fraction < 1.0f) {
+        return false;
+    }
+    static constexpr float headOffsets[4][2] = {{14.0f, 0.0f}, {-14.0f, 0.0f}, {0.0f, 14.0f}, {0.0f, -14.0f}};
+    for (int k = 0; k < 4; ++k) {
+        const float hs[3] = {x + headOffsets[k][0], y + headOffsets[k][1], floorZ + 20.0f};
+        const float he[3] = {x + headOffsets[k][0], y + headOffsets[k][1], floorZ + 92.0f};
+        runMaskTrace(tr, hs, he, passEnt, TRACE_MASK_SHOT);
+        if (tr.startsolid || tr.allsolid || tr.fraction < 1.0f) {
+            return false;
+        }
+    }
+
+    // Require at least 3 horizontally open cardinal directions (48 units clear of props and walls).
     static constexpr float cardinals[4][2] = {{48.0f, 0.0f}, {-48.0f, 0.0f}, {0.0f, 48.0f}, {0.0f, -48.0f}};
     int openDirs = 0;
-    const float probeStart[3] = {x, y, floorZ + 8.0f};
+    const float probeStart[3] = {x, y, floorZ + 18.0f};
     for (int d = 0; d < 4; ++d) {
-        const float probeEnd[3] = {x + cardinals[d][0], y + cardinals[d][1], floorZ + 8.0f};
-        runCapsuleTrace(tr, probeStart, probeEnd, passEnt);
+        const float probeEnd[3] = {x + cardinals[d][0], y + cardinals[d][1], floorZ + 18.0f};
+        runMaskTrace(tr, probeStart, probeEnd, passEnt, TRACE_MASK_PLAYER | TRACE_MASK_SHOT);
         if (!tr.allsolid && !tr.startsolid && tr.fraction >= 0.85f) {
             ++openDirs;
         }
     }
-    if (openDirs < 2) {
+    if (openDirs < 3) {
         return false;
+    }
+
+    if (requireLOS && p0) {
+        const float losStart[3] = {p0[0], p0[1], p0[2] + 48.0f};
+        const float losEnd[3] = {x, y, floorZ + 48.0f};
+        runMaskTrace(tr, losStart, losEnd, passEnt, TRACE_MASK_SHOT);
+        if (tr.fraction < 0.95f) {
+            return false;
+        }
     }
 
     outPos[0] = x;
@@ -194,91 +246,37 @@ bool pickDistinctSpawn(U32 slot, const float* fallbackOrigin, float* outOrigin, 
     }
 
     const int passEnt = static_cast<int>(slot);
-    const float targetDist = 480.0f + static_cast<float>(slot - 1u) * 240.0f;
-    const float minSepSq = 240.0f * 240.0f;
-
-    // 8 compass unit vectors (precomputed to avoid sin/cos CRT helpers).
-    static constexpr float dirs8[8][2] = {
-        { 1.000f,  0.000f},
-        { 0.707f,  0.707f},
-        { 0.000f,  1.000f},
-        {-0.707f,  0.707f},
-        {-1.000f,  0.000f},
-        {-0.707f, -0.707f},
-        { 0.000f, -1.000f},
-        { 0.707f, -0.707f},
+    // 16 unit directions (cos, sin at 22.5 deg steps) to sweep streets/courtyards cleanly around P1.
+    static constexpr float dirs16[16][2] = {
+        { 1.000f,  0.000f}, { 0.924f,  0.383f}, { 0.707f,  0.707f}, { 0.383f,  0.924f},
+        { 0.000f,  1.000f}, {-0.383f,  0.924f}, {-0.707f,  0.707f}, {-0.924f,  0.383f},
+        {-1.000f,  0.000f}, {-0.924f, -0.383f}, {-0.707f, -0.707f}, {-0.383f, -0.924f},
+        { 0.000f, -1.000f}, { 0.383f, -0.924f}, { 0.707f, -0.707f}, { 0.924f, -0.383f},
     };
-
-    // Pass 1: Score active map entities as spawn anchors in a healthy radius (300..1500 units).
-    // Collect top 8 entity candidates closest to targetDist so we validate quickly with capsule traces.
-    U32 bestEnts[8] = {};
-    float bestScores[8] = {};
-    U32 candCount = 0;
-
-    for (U32 i = MAX_PLAYERS; i < MAX_GENTITIES; ++i) {
-        const U8* e = entityPtr(i);
-        if (!*reinterpret_cast<const U8*>(e + ENT_OFF_LINKED)) continue;
-        const float* org = reinterpret_cast<const float*>(e + ENT_OFF_ORIGIN);
-        if (!isFiniteFloat(org[0]) || !isFiniteFloat(org[1]) || !isFiniteFloat(org[2])) continue;
-        if (absF(org[0]) < 1.0f && absF(org[1]) < 1.0f) continue;
-        if (absF(org[2] - p0[2]) > 180.0f) continue;
-        if (!farFromEarlierPlayers(slot, org, 280.0f * 280.0f)) continue;
-
-        const float d = sqrtApprox(dist2DSq(org, p0));
-        if (d < 300.0f || d > 1500.0f) continue;
-        const float score = absF(d - targetDist);
-
-        // Insert sorted into top 8.
-        U32 posIdx = candCount < 8u ? candCount++ : 8u;
-        if (posIdx == 8u && score >= bestScores[7]) continue;
-        if (posIdx == 8u) posIdx = 7u;
-        while (posIdx > 0u && score < bestScores[posIdx - 1u]) {
-            bestScores[posIdx] = bestScores[posIdx - 1u];
-            bestEnts[posIdx] = bestEnts[posIdx - 1u];
-            --posIdx;
-        }
-        bestScores[posIdx] = score;
-        bestEnts[posIdx] = i;
-    }
-
+    static constexpr float radii[6] = {110.0f, 150.0f, 200.0f, 260.0f, 88.0f, 320.0f};
+    const float minSepSq = 80.0f * 80.0f;
     float candidate[3] = {};
-    for (U32 c = 0; c < candCount; ++c) {
-        const float* base = reinterpret_cast<const float*>(entityPtr(bestEnts[c]) + ENT_OFF_ORIGIN);
-        for (U32 dIdx = 0; dIdx < 8u; ++dIdx) {
-            const U32 dir = (dIdx + slot * 2u) & 7u;
-            const float x = base[0] + dirs8[dir][0] * 72.0f;
-            const float y = base[1] + dirs8[dir][1] * 72.0f;
-            if (!validateSpot(x, y, base[2], passEnt, candidate)) continue;
-            if (!farFromEarlierPlayers(slot, candidate, minSepSq)) continue;
 
-            outOrigin[0] = candidate[0];
-            outOrigin[1] = candidate[1];
-            outOrigin[2] = candidate[2];
-            outAngles[0] = 0.0f;
-            outAngles[1] = atan2Deg(p0[1] - candidate[1], p0[0] - candidate[0]);
-            outAngles[2] = 0.0f;
-            return true;
-        }
-    }
+    for (U32 pass = 0; pass < 3u; ++pass) {
+        const bool requireWorldFloor = (pass < 2u);
+        const bool requireLOS = (pass == 0u);
+        for (U32 rIdx = 0; rIdx < 6u; ++rIdx) {
+            const float r = radii[rIdx];
+            for (U32 dIdx = 0; dIdx < 16u; ++dIdx) {
+                const U32 dir = (dIdx + slot * 4u) & 15u;
+                const float x = p0[0] + dirs16[dir][0] * r;
+                const float y = p0[1] + dirs16[dir][1] * r;
+                if (!validateSpot(x, y, p0[2], passEnt, candidate, p0, requireWorldFloor, requireLOS)) continue;
+                if (!farFromEarlierPlayers(slot, candidate, minSepSq)) continue;
 
-    // Pass 2: Radial sweep directly from P1 / fallback origin across increasing rings.
-    static constexpr float radii[5] = {320.0f, 440.0f, 560.0f, 260.0f, 680.0f};
-    for (U32 rIdx = 0; rIdx < 5u; ++rIdx) {
-        const float r = radii[rIdx];
-        for (U32 dIdx = 0; dIdx < 8u; ++dIdx) {
-            const U32 dir = (dIdx + (slot - 1u) * 2u + 3u) & 7u;
-            const float x = p0[0] + dirs8[dir][0] * r;
-            const float y = p0[1] + dirs8[dir][1] * r;
-            if (!validateSpot(x, y, p0[2], passEnt, candidate)) continue;
-            if (!farFromEarlierPlayers(slot, candidate, 220.0f * 220.0f)) continue;
-
-            outOrigin[0] = candidate[0];
-            outOrigin[1] = candidate[1];
-            outOrigin[2] = candidate[2];
-            outAngles[0] = 0.0f;
-            outAngles[1] = atan2Deg(p0[1] - candidate[1], p0[0] - candidate[0]);
-            outAngles[2] = 0.0f;
-            return true;
+                outOrigin[0] = candidate[0];
+                outOrigin[1] = candidate[1];
+                outOrigin[2] = candidate[2];
+                outAngles[0] = 0.0f;
+                outAngles[1] = atan2Deg(p0[1] - candidate[1], p0[0] - candidate[0]);
+                outAngles[2] = 0.0f;
+                return true;
+            }
         }
     }
 
@@ -289,13 +287,16 @@ bool pickDistinctSpawn(U32 slot, const float* fallbackOrigin, float* outOrigin, 
 
 extern "C" __attribute__((section(".entry")))
 void handle_split_spawn(U32 mode, U32 slot, float* origin, float* angles, SpawnTelemetry* telemetry) {
-    if (slot == 0u || slot >= 32u || !telemetry) return;
+    if (slot >= 32u || !telemetry) return;
 
     const U32 slotBit = 1u << slot;
     if (mode == 0u) {
+        telemetry->relocatedMask &= ~slotBit;
+        if (slot < 2) telemetry->weapons[slot] = {};
+        if (slot == 0u) return;
         // Pre-spawn SelectSpawnPoint hook (called inside ClientSpawn).
         if (!origin || !angles) return;
-        if (!farFromEarlierPlayers(slot, origin, 220.0f * 220.0f)) {
+        if (!farFromEarlierPlayers(slot, origin, 88.0f * 88.0f)) {
             float chosenOrg[3] = {origin[0], origin[1], origin[2]};
             float chosenAng[3] = {angles[0], angles[1], angles[2]};
             if (pickDistinctSpawn(slot, origin, chosenOrg, chosenAng)) {
@@ -316,9 +317,13 @@ void handle_split_spawn(U32 mode, U32 slot, float* origin, float* angles, SpawnT
     }
 
     if (mode == 1u) {
-        // Post-script safeguard inside ClientEndFrame: Survival GSC uses setorigin to pull P2 to
-        // info_player_start_soPlayer2 (48 units from P1) right after ClientSpawn. Wait until level
-        // scripts settle and the player is unlinked from any descent tagInfo before separating.
+        // Keep third-person world weapon DObj attached for P1 & P2 whenever equipped/switched.
+        if (slot < 2u) {
+            syncPlayerWorldWeapon(slot, telemetry);
+        }
+        if (slot == 0u) return;
+
+        // Post-script safeguard inside ClientEndFrame: Survival GSC uses setorigin right after ClientSpawn.
         if ((telemetry->relocatedMask & slotBit) != 0u) return;
         const U32 maxClients = *reinterpret_cast<const U32*>(LEVEL_MAXCLIENTS_ADDR);
         if (slot >= maxClients) return;
@@ -338,7 +343,9 @@ void handle_split_spawn(U32 mode, U32 slot, float* origin, float* angles, SpawnT
             return;
         }
 
-        if (farFromEarlierPlayers(slot, curOrigin, 220.0f * 220.0f)) {
+        float testSpot[3] = {};
+        if (farFromEarlierPlayers(slot, curOrigin, 88.0f * 88.0f) &&
+            validateSpot(curOrigin[0], curOrigin[1], curOrigin[2], static_cast<int>(slot), testSpot, nullptr, true, false)) {
             telemetry->relocatedMask |= slotBit;
             return;
         }
