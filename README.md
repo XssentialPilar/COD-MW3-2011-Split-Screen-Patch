@@ -17,6 +17,8 @@ Download **`MW3_Native_SplitScreen_Setup.exe`** from the [**v0.2.1 release**](ht
 - **12 Built-in Installer Languages:** English, Español, Português, Français, Deutsch, Italiano, Русский, Polski, Türkçe, 日本語, 한국어, and 中文 (简体) — auto-detected from Windows or selectable on the first screen.
 - **Backup and restore:** Setup verifies the original and resulting executable, keeps a backup, and offers launch shortcuts and an uninstaller. Missing startup bitmaps can be restored from the local backup.
 
+Installer revision 2 lets MW3 detect the display mode, resolution and antialiasing on first launch. Both the shortcuts and the launch buttons on the installer's final page use these settings.
+
 ## What changed in 0.2.1
 
 Both local players now retain their own movement history for drawing the other player between simulation updates. During split-screen gameplay, the frame limiter counts a completed pair of views. In a Resistance test at 1920 × 1200 with `com_maxfps 60`, the median interval between scene submissions for each player fell from 32 ms to 16 ms. In a separate continuous-movement test, repeated teammate positions fell from about 79% to zero in both views. Hardware and map coverage are listed below.
@@ -97,7 +99,7 @@ All patch offsets are validated against the fixed-base (`0x400000`) x86 PE32 bui
 | Stock `iw5sp.exe` | PE32 x86 (`0x400000`) | `91948eeeab3338f8855f8d03d26f9f0e934cbcd7f21d26b80211ed4c7d650397` |
 | Stock `iw5mp.exe` | PE32 x86 (`0x400000`) | `741ea53ee4d2693f006383f23eeecbfc316447df16d713bc15921b0a1cb9f067` |
 | Patched `iw5sp.exe` (`v0.2.1`) | PE32 x86 (`0x400000`) | `c834011b0ef81aca43908fc7bce2d50b37317e3919097aac0cd9e975d9e533e7` |
-| `MW3_Native_SplitScreen_Setup.exe` (`v0.2.1`) | PE32 x86 (Subsys `5.01`, XP–11) | `0f1c7f83437f3ee608b32c92f87ecba0c945d21ffc483cf05476dae26edcc911` |
+| `MW3_Native_SplitScreen_Setup.exe` (`v0.2.1`, installer revision 2) | PE32 x86 (Subsys `5.01`, XP–11) | `d0aa17378c0795dc7020ff30517fe84220746856d35cea840aa5460385a25612` |
 
 ---
 

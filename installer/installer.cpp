@@ -26,6 +26,13 @@ void* __cdecl memset(void* dst, int v, size_t n) { return mw3_memset(dst, v, n);
 static const uint32_t PAYLOAD_MAGIC = 0x5033574Du; // "MW3P"
 static const int RES_PAYLOAD_ID = 101;
 
+// Let the engine detect the display on first run and reuse its saved mode later.
+static const wchar_t MENU_ARGS[] = L"+set com_maxfps 120 +set r_vsync 0";
+static const wchar_t RESISTANCE_ARGS[] =
+    L"+set com_maxfps 0 +set r_vsync 0 +set splitscreen 1 +set solo_play 0 "
+    L"+set ui_online_coop 0 +set specialops 1 +set so_survival 1 "
+    L"+set ui_load_so_level so_survival_mp_paris +devmap so_survival_mp_paris";
+
 struct PayloadHeader {
     uint32_t magic;
     uint32_t version;
@@ -450,16 +457,14 @@ static bool perform_install(HWND hWnd, const wchar_t* target_dir, bool replace_e
     // Create shortcuts
     wchar_t iw5_exe[MAX_PATH * 2];
     path_join(iw5_exe, MAX_PATH * 2, target_dir, L"iw5sp.exe");
-    const wchar_t* args_menu = L"+set r_displayMode windowed +set r_mode 1280x720 +set r_aaSamples 1 +set com_maxfps 120 +set r_vsync 0";
-    const wchar_t* args_direct = L"+set r_displayMode windowed +set r_mode 1280x720 +set r_aaSamples 1 +set com_maxfps 0 +set r_vsync 0 +set splitscreen 1 +set solo_play 0 +set ui_online_coop 0 +set specialops 1 +set so_survival 1 +set ui_load_so_level so_survival_mp_paris +devmap so_survival_mp_paris";
 
     CoInitialize(nullptr);
     if (sc_game) {
         wchar_t sc1[MAX_PATH * 2], sc2[MAX_PATH * 2];
         wstr_copy(sc1, MAX_PATH * 2, target_dir); wstr_cat(sc1, MAX_PATH * 2, L"\\"); wstr_cat(sc1, MAX_PATH * 2, tr.sc_menu_name); wstr_cat(sc1, MAX_PATH * 2, L".lnk");
         wstr_copy(sc2, MAX_PATH * 2, target_dir); wstr_cat(sc2, MAX_PATH * 2, L"\\"); wstr_cat(sc2, MAX_PATH * 2, tr.sc_direct_name); wstr_cat(sc2, MAX_PATH * 2, L".lnk");
-        create_shortcut(sc1, iw5_exe, args_menu, target_dir, tr.sc_menu_name);
-        create_shortcut(sc2, iw5_exe, args_direct, target_dir, tr.sc_direct_name);
+        create_shortcut(sc1, iw5_exe, MENU_ARGS, target_dir, tr.sc_menu_name);
+        create_shortcut(sc2, iw5_exe, RESISTANCE_ARGS, target_dir, tr.sc_direct_name);
     }
     if (sc_desktop) {
         wchar_t desktop[MAX_PATH] = {0};
@@ -467,8 +472,8 @@ static bool perform_install(HWND hWnd, const wchar_t* target_dir, bool replace_e
             wchar_t sc1[MAX_PATH * 2], sc2[MAX_PATH * 2];
             wstr_copy(sc1, MAX_PATH * 2, desktop); wstr_cat(sc1, MAX_PATH * 2, L"\\"); wstr_cat(sc1, MAX_PATH * 2, tr.sc_menu_name); wstr_cat(sc1, MAX_PATH * 2, L".lnk");
             wstr_copy(sc2, MAX_PATH * 2, desktop); wstr_cat(sc2, MAX_PATH * 2, L"\\"); wstr_cat(sc2, MAX_PATH * 2, tr.sc_direct_name); wstr_cat(sc2, MAX_PATH * 2, L".lnk");
-            create_shortcut(sc1, iw5_exe, args_menu, target_dir, tr.sc_menu_name);
-            create_shortcut(sc2, iw5_exe, args_direct, target_dir, tr.sc_direct_name);
+            create_shortcut(sc1, iw5_exe, MENU_ARGS, target_dir, tr.sc_menu_name);
+            create_shortcut(sc2, iw5_exe, RESISTANCE_ARGS, target_dir, tr.sc_direct_name);
         }
     }
     if (sc_game || sc_desktop) post_log(hWnd, tr.log_shortcuts_ok);
@@ -924,9 +929,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
                 if (g_app.install_succeeded && (launch_direct || launch_menu)) {
                     wchar_t iw5[MAX_PATH * 2];
                     path_join(iw5, MAX_PATH * 2, g_app.target_dir, L"iw5sp.exe");
-                    const wchar_t* args = launch_direct
-                        ? L"+set r_displayMode windowed +set r_mode 1280x720 +set r_aaSamples 1 +set com_maxfps 0 +set r_vsync 0 +set splitscreen 1 +set solo_play 0 +set ui_online_coop 0 +set specialops 1 +set so_survival 1 +set ui_load_so_level so_survival_mp_paris +devmap so_survival_mp_paris"
-                        : L"+set r_displayMode windowed +set r_mode 1280x720 +set r_aaSamples 1 +set com_maxfps 120 +set r_vsync 0";
+                    const wchar_t* args = launch_direct ? RESISTANCE_ARGS : MENU_ARGS;
                     ShellExecuteW(nullptr, L"open", iw5, args, g_app.target_dir, SW_SHOWNORMAL);
                 }
                 DestroyWindow(hWnd);
