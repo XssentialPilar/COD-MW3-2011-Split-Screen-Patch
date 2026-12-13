@@ -18,22 +18,46 @@ struct Row {
 };
 struct Panel {
     Byte* parent;
-    Byte* buttons[80];
-    U32 base,visible,prefs;
+    Byte* buttons[82];
+    U32 base,visible,prefs,previous;
     Script close;
-    Row rows[8];
+    Row rows[10];
 };
 static_assert(sizeof(Panel)<0x3000);
 inline Panel& page() {
     return *reinterpret_cast<Panel*>(MENU_DATA_ADDRESS+SPLIT_ARMORY_OFFSET+0x210000);
 }
-constexpr const char* ids[]={"mw3_vibrate","mw3_bar","mw3_triggers","mw3_haptic","mw3_speaker","mw3_phones","mw3_gyro","mw3_gestures"};
+constexpr const char* ids[]={"mw3_vibrate","mw3_bar","mw3_triggers","mw3_haptic","mw3_speaker","mw3_phones","mw3_gyro","mw3_gestures","mw3_sens1","mw3_sens2"};
 #define PAD_ACTION(id) "\"play\" \"mouse_click\" ; \"open\" \"mw3_" id "\" ; "
 constexpr const char* commands[]={PAD_ACTION("vibrate"),PAD_ACTION("bar"),PAD_ACTION("triggers"),PAD_ACTION("haptic"),
-    PAD_ACTION("speaker"),PAD_ACTION("phones"),PAD_ACTION("gyro"),PAD_ACTION("gestures")};
+    PAD_ACTION("speaker"),PAD_ACTION("phones"),PAD_ACTION("gyro"),PAD_ACTION("gestures"),PAD_ACTION("sens1"),PAD_ACTION("sens2")};
 #undef PAD_ACTION
-constexpr const char* titles[]={"Vibraci\xf3n","Barra de luz","Gatillos adaptativos","Respuesta h\xe1ptica",
-    "Altavoz del mando","Auriculares Bluetooth","Apuntar con giroscopio","Gestos del panel t\xe1\x63til"};
+constexpr const char* titles[]={"Vibration","Light bar","Adaptive triggers","Haptic feedback",
+    "Controller speaker","Bluetooth headset","Gyro aiming","Touchpad gestures",
+    "P1 sensitivity","P2 sensitivity"};
+constexpr char sticksPath[]="players2\\mw3ss_profiles\\sticks.cfg";
+void loadSticks() {
+    auto& p=local_menu::personal();
+    if (p.sticksLoaded) return;
+    p.sticksLoaded=1;
+    Byte levels[2]{};
+    const auto result=split_profiles::exact(sticksPath,levels,sizeof(levels));
+    if (result==FileResult::absent) return;
+    if (result!=FileResult::ok || !levels[0] || levels[0]>10 || !levels[1] || levels[1]>10) {
+        p.sticksLocked=1;
+        return;
+    }
+    for (U32 i=0;i<2;i++) p.sensitivity[i]=levels[i];
+}
+void adjust(U32 seat,bool up) {
+    auto& p=local_menu::personal();
+    p.sensitivity[seat]=1+(local_menu::level(seat)+(up ? 0 : 8))%10;
+    Byte levels[]={Byte(local_menu::level(0)),Byte(local_menu::level(1))};
+    if (!p.sticksLocked) {
+        ensureProfileDirs();
+        p.sticksError=!split_profiles::writeAtomic(sticksPath,levels,sizeof(levels));
+    }
+}
 inline pad_api::Driver driver() {
     return *reinterpret_cast<pad_api::Driver*>(MENU_DATA_ADDRESS+SPLIT_ARMORY_OFFSET+0x207400);
 }
@@ -56,15 +80,28 @@ U32 available() {
     }
     return flags;
 }
-void refresh(const Byte* top) {
+void refresh(const Byte* top,bool navigate=false) {
     auto& p=page();
     auto call=driver();
-    if (!top || top!=p.parent || !call || field<Byte**>(top,menuItems)!=p.buttons) return;
-    U32 visible=available(),prefs=call(pad_api::Settings,0,nullptr);
+    auto& personal=local_menu::personal();
+    const auto buttons=personal.menuButtons&12u;
+    const auto pressed=buttons&~p.previous;
+    p.previous=buttons;
+    if (!top || top!=p.parent || field<Byte**>(top,menuItems)!=p.buttons) return;
+    if (navigate && (pressed==4 || pressed==8)) {
+        for (U32 i=0;i<2;i++) if (field<U32>(p.rows[i+8].item,0x48)&2) {
+            adjust(i,pressed==8);
+            break;
+        }
+    }
+    U32 visible=0x300|(call ? available() : 0);
+    U32 prefs=(call ? call(pad_api::Settings,0,nullptr) : 0) |
+        (local_menu::level(0)<<16) | (local_menu::level(1)<<20);
     if (p.visible==visible && p.prefs==prefs) return;
     U32 n=p.base;
     bool lost=false;
-    for (U32 i=0;i<8;i++) {
+    for (U32 k=0;k<10;k++) {
+        const U32 i=k==0 ? 0 : k<=2 ? k+7 : k-2;
         auto& row=p.rows[i];
         if (!(visible&(1u<<i))) {
             lost|=(field<U32>(row.item,0x48)&2)!=0;
@@ -73,7 +110,14 @@ void refresh(const Byte* top) {
         }
         auto label=row.label;
         for (auto s=titles[i];*s;s++) *label++=*s;
-        for (auto s=(prefs&(1u<<i)) ? "     S\xed" : "     No";*s;s++) *label++=*s;
+        if (i>=8) {
+            const U32 level=local_menu::level(i-8);
+            label=appendText(label,"   < ");
+            if (level==10) *label++='1';
+            *label++=char('0'+level%10);
+            label=appendText(label," / 10 >");
+            if (personal.sticksLocked || personal.sticksError) label=appendText(label," *");
+        } else label=appendText(label,(prefs&(1u<<i)) ? "     Yes" : "     No");
         *label=0;
         // Invalidate cached glyph bounds after switching between Si and No.
         field<Rect>(row.item,0xa4)={};
@@ -81,25 +125,28 @@ void refresh(const Byte* top) {
         field<float>(row.item,itemRectY)=field<float>(row.item,itemClientRectY)=y;
         p.buttons[n++]=row.item;
     }
-    if (lost) field<U32>(p.rows[0].item,0x48)|=2;
+    if (lost) field<U32>(p.buttons[p.base],0x48)|=2;
     field<U32>(p.parent,menuItemCount)=n;
     p.visible=visible; p.prefs=prefs;
 }
 bool prepare(Byte* ctx,Byte* menu,const char* name) {
     auto& p=page();
     auto call=driver();
-    if (!call) return false;
-    for (U32 i=0;i<8;i++) if (menu==p.rows[i].menu) {
-        if (available()&(1u<<i)) call(pad_api::Toggle,1u<<i,nullptr);
+    if (textEquals(name,"main_selection") || textEquals(name,"main_campaign") ||
+        textEquals(name,"main_specops")) loadSticks();
+    for (U32 i=0;i<10;i++) if (menu==p.rows[i].menu) {
+        if (i>=8) adjust(i-8,true);
+        else if (call && (available()&(1u<<i))) call(pad_api::Toggle,1u<<i,nullptr);
         refresh(p.parent);
         return true;
     }
     if (!textEquals(name,"pc_options_controls") && !textEquals(name,"pc_options_controls_ingame")) return false;
+    loadSticks();
     auto count=field<U32>(menu,menuItemCount);
     auto list=field<Byte**>(menu,menuItems);
     if (menu==p.parent && list==p.buttons) {refresh(menu); return true;}
     U32 total=field<U32>(ctx,menuListCount);
-    if (!list || !field<Byte*>(menu,0) || count>72 || total>632) return true;
+    if (!list || !field<Byte*>(menu,0) || count>72 || total>630) return true;
     Byte* prototype=nullptr;
     for (U32 i=0;i<count;i++) if (list[i] && field<U32>(list[i],itemType)==1 &&
             textEquals(field<const char*>(list[i],0),"movement")) prototype=list[i];
@@ -107,7 +154,7 @@ bool prepare(Byte* ctx,Byte* menu,const char* name) {
     memset(&p,0,sizeof(p));
     p.parent=menu; p.base=count;
     memcpy(p.buttons,list,4*count);
-    for (U32 i=0;i<8;i++) {
+    for (U32 i=0;i<10;i++) {
         auto& row=p.rows[i];
         copyBytes(row.item,prototype,itemSize);
         field<const char*>(row.item,0)=ids[i];

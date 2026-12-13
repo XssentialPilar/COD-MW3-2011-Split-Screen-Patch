@@ -111,7 +111,7 @@ PLAYER_CONTEXT_MIN_OFFSET = 0x43000
 PRIMARY_PREDICTION_ENTRY = 0x1000
 PRIMARY_POST_PREDICTION_ENTRY = 0x10A0
 LOCAL_ENTITY_PROJECT_ENTRY = 0x2400
-SPLIT_COMPOSITOR_ENTRY = 0x2800
+SPLIT_COMPOSITOR_ENTRY = 0x2900
 WORLD_FRAME_RESET = 0x47C695
 RENDER_TARGET_SHUTDOWN = 0x67A560
 WORLD_PRESENT_BUFFER = 0x691EE2
@@ -154,7 +154,7 @@ MENU_JOIN_ENTRY = 0x40
 MENU_DATA_OFFSET = 0x3D400
 MENU_OWNER_OFFSET = 0xE0200  # split_local_menu.h
 ARMORY_OFFSET = MENU_OWNER_OFFSET + 0x4300
-MENU_STORAGE_SIZE = ARMORY_OFFSET + 0x216000  # material caches and the native Controls panel
+MENU_STORAGE_SIZE = ARMORY_OFFSET + 0x217000  # includes the local identity and controller page
 LOCAL_COUNT_INSTRUCTION = 0x515FBC
 LOCAL_COUNT_IMMEDIATE = 0x515FC2
 INPUT_REGION = (
@@ -442,7 +442,7 @@ def assemble_menu_probe(code_address, data_address, guest_input_address=0,
                         str(entry), str(code), "-o", str(output)], check=True)
         result = output.read_bytes()
         code_bytes = len(result) - sum(p.stat().st_size for p in (tiles, ps, names))
-    if not 32 <= code_bytes <= 0x1C000 or result[:2] != b"\x9c\x60" or result[MENU_JOIN_ENTRY:MENU_JOIN_ENTRY+2] != b"\x9c\x60":
+    if not 32 <= code_bytes <= 0x22000 or result[:2] != b"\x9c\x60" or result[MENU_JOIN_ENTRY:MENU_JOIN_ENTRY+2] != b"\x9c\x60":
         raise ValueError(f"Invalid native menu image ({len(result):#x} bytes)")
     return result
 
@@ -769,6 +769,12 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
             code += spatial
             code += b"\xCC" * (scene_offset - len(code))
             code += scene
+            if specops_menu:
+                pose_offset = align(len(code), 16)
+                pose_address = code_va + pose_offset
+                code += b"\xCC" * (pose_offset - len(code))
+                code += assemble_native_component(pose_address, "split_campaign_pose.cpp",
+                                                  "campaign_pose", (menu_define,))
             routes_offset = align(len(code), 16)
             routes_address = code_va + routes_offset
             code += b"\xCC" * (routes_offset - len(code))
@@ -795,6 +801,8 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
             )
             if composite_views:
                 for site, original, entry in (
+                    (0x423B7A, 0x4343A0, 0x270),  # compass arc in the active HUD
+                    (0x61522E, 0x4A2860, 0x280),  # stance opacity in the same HUD
                     (0x57F58E, 0x416150, 0x100),  # active camera's in-game UI
                     (0x57F5AC, 0x4B6640, 0x180), (0x57F5B9, 0x478540, 0x180),
                     (0x6147EA, 0x4B75E0, 0x110), (0x61491A, 0x4B75E0, 0x110),
@@ -1002,6 +1010,7 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 staged[pos:pos + len(original)] = patch.ljust(len(original), b"\x90")
             # Dual-camera 3D audio + universal 2D aspect/HUD hooks
             for site, stock_hex, entry in (
+                (0x546BF6, "83 C4 1C C3 CC", 0x2840),
                 (NATIVE_SND_DIST_SQ, "83 EC 14 80 3D 30 69 81 02 00", SND_DIST_SQ_ENTRY),
                 (NATIVE_SND_3D_UPDATE, "83 EC 18 56 8B 74 24 24", SND_3D_UPDATE_ENTRY),
                 (NATIVE_SND_3D_PAN, "83 EC 18 8B 4C 24 20", SND_3D_PAN_ENTRY),
@@ -1025,6 +1034,15 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 ginit_jump = code_va + G_INIT_GAME_ENTRY - (LOCAL_COUNT_INSTRUCTION + 5)
                 staged[ginit_off:ginit_off + 10] = b"\xE8" + struct.pack("<i", ginit_jump) + b"\x90" * 5
                 if specops_menu:
+                    for site in (0x47bfb9,0x4bdac4):
+                        offset = pe.get_offset_from_rva(site - opt.ImageBase)
+                        if staged[offset:offset+5] != b"\xe8"+struct.pack("<i",0x630b50-site-5):
+                            raise ValueError(f"Unexpected skeleton builder at {site:#x}")
+                        staged[offset:offset+5] = b"\xe8"+struct.pack("<i",pose_address-site-5)
+                    offset = pe.get_offset_from_rva(0x5bbed0 - opt.ImageBase)
+                    if staged[offset:offset+5] != b"\xe8"+struct.pack("<i",0x42cc20-0x5bbed5):
+                        raise ValueError("Unexpected player model lookup")
+                    staged[offset:offset+5] = b"\xe8"+struct.pack("<i",code_va+0x1550-0x5bbed5)
                     offset = pe.get_offset_from_rva(0x52ef07 - opt.ImageBase)
                     if staged[offset:offset+5] != b"\xe8"+struct.pack("<i",0x5c4750-0x52ef0c):
                         raise ValueError("Unexpected campaign actor update")

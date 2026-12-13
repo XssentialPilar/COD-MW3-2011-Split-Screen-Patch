@@ -13,10 +13,30 @@
 #define PAD_FEEDBACK (SPLIT_MENU_OWNER + 0xa0)
 #define HOST_PAD_ACTIVE (SPLIT_MENU_OWNER + 0xe8)
 #define SPLIT_PC_STATE (MENU_DATA_ADDRESS + SPLIT_ARMORY_OFFSET + 0x207200)
+#define SPLIT_PERSONAL (MENU_DATA_ADDRESS + SPLIT_ARMORY_OFFSET + 0x216000)
+#define GUEST_ALIAS (SPLIT_PERSONAL + 16)
 #endif
 
 #ifndef __ASSEMBLER__
 namespace local_menu {
+#if MENU_DATA_ADDRESS
+// Shared by the renderer, the two command producers and the front end.
+struct Personal {
+    unsigned sensitivity[2],body,editingButtons;
+    char alias[24];
+    unsigned menuButtons,sticksLoaded,sticksLocked,sticksError;
+    struct { unsigned stance,changed,last; } compass[2];
+};
+static_assert(sizeof(Personal)<=0x100);
+inline Personal& personal() { return *reinterpret_cast<Personal*>(SPLIT_PERSONAL); }
+inline unsigned level(unsigned seat) {
+    unsigned n=personal().sensitivity[seat];
+    return n>=1 && n<=10 ? n : 5;
+}
+inline float lookScale(unsigned seat) {
+    return .25f+.15f*level(seat);
+}
+#endif
 // sv_client[1] is idle during solo play, even when sv_client[0] is active.
 inline bool playing(unsigned seat) {
     return *reinterpret_cast<const unsigned*>(seat ? 0x1e02b0c : 0x1dfec94)==4;

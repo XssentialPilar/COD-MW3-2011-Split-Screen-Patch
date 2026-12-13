@@ -278,7 +278,7 @@ static bool links_to(const wchar_t* path, const wchar_t* target) {
 static void remove_links(const wchar_t* dir, const wchar_t* target) {
     for (int i = 0; i < LANG_COUNT; ++i) {
         const wchar_t* names[] = {g_langs[i].sc_menu_name, g_langs[i].sc_direct_name};
-        const wchar_t* suffixes[] = {L".lnk", alt_link_suffix};
+        const wchar_t* suffixes[] = {L".lnk", alt_link_suffix, L" (1.0.0).lnk"};
         for (auto name : names) {
             for (auto suffix : suffixes) {
                 wchar_t link[MAX_PATH * 2];

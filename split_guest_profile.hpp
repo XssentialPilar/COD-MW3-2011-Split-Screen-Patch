@@ -21,8 +21,9 @@ struct State {
     U32 writable, dirty, stamp, changed;
     Clock timers[channels];
     U32 balance, initialized, retry;
-    U32 detached;
+    U32 detached,paused;
     Bank temporary;
+    U32 pendingDisplay,queuedAt;
 };
 static_assert(sizeof(Bank)==0x2000 && sizeof(State)<=0x4200);
 inline State& state() { return *reinterpret_cast<State*>(MENU_DATA_ADDRESS+SPLIT_MENU_OFFSET+0x100); }
@@ -87,14 +88,19 @@ inline void trigger(Channel which) {
 // surhud_display is a script notification, not an interactive popup.
 // A reliable command can precede the final credit delta in the same batch.
 // Drive the balance clock from the committed amount instead.
-void displayEvent() {
-    const auto* data=server();
-    if (!data) return;
+void presentDisplay(const Byte* data) {
     const auto* name=reinterpret_cast<const char*>(data+2288);
     if (textEquals(name,"challenge")) trigger(challenge);
     else if (textEquals(name,"performance")) trigger(performance);
     else if (textEquals(name,"unlock")) trigger(unlock);
     else if (textEquals(name,"armory")) trigger(armory);
+}
+void displayEvent() {
+    auto& s=state();
+    const auto* data=server();
+    s.pendingDisplay=!data;
+    if (data) presentDisplay(data);
+    else s.queuedAt=uiTime();
 }
 }
 
@@ -104,6 +110,7 @@ extern "C" const guest_profile::Bank* split_seed_player_data(U32 controller,U32 
     if (seat!=1 || *reinterpret_cast<const Byte*>(0xA98AAC) ||
         *reinterpret_cast<const U32*>(0x9310F0)!=2) return native;
     State& s=state();
+    s.pendingDisplay=0;
     if (*reinterpret_cast<const U32*>(CAMPAIGN_PLAYING)) {
         save(s);
         s.initialized=s.changed=0;
@@ -233,6 +240,16 @@ void captureGuestProfile() {
 void checkpointGuestProfile() {
     using namespace guest_profile;
     auto& s=state();
+    // A temporary guest also owns its HUD. The notification sometimes
+    // arrives before the last stat fragment of the same batch.
+    if (s.pendingDisplay) {
+        if (!twoLocalClients() || *reinterpret_cast<const U32*>(CAMPAIGN_PLAYING) ||
+            uiTime()-s.queuedAt>1000u) s.pendingDisplay=0;
+        else if (const auto* data=server()) {
+            s.pendingDisplay=0;
+            presentDisplay(data);
+        }
+    }
     if (!s.writable) return;
     const U32 now=*reinterpret_cast<const U32*>(0x984B78);
     const bool playing=twoLocalClients();
@@ -242,12 +259,19 @@ void checkpointGuestProfile() {
         if (data && sameSchema(s.record.bank.data,data)) {
             copyBytes(s.record.bank.data,data,size);
             s.dirty=1;
+        } else if (!data) {
+            // The stat fragments may arrive after the notification.
+            __atomic_store_n(&s.changed,1u,__ATOMIC_RELEASE);
         }
     }
     // Coalesce rapid challenge and animation deltas. Publish only from the
     // UI thread and keep the path fixed until the next server admission.
-    if (s.dirty && (!s.stamp || now-s.stamp>=15000u || (!playing && !s.retry))) {
-        s.stamp=now ? now : 1u;
+    const bool paused=playing && local_pause::state().seat;
+    const bool enteringPause=paused && !s.paused;
+    s.paused=paused;
+    const U32 clock=now ? now : 1u;
+    if (s.dirty && (!s.stamp || clock-s.stamp>=5000u || enteringPause || (!playing && !s.retry))) {
+        s.stamp=clock;
         s.retry=!save(s);
     }
 }

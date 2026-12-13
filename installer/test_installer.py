@@ -14,7 +14,7 @@ from build_installer import PATCH_SHA256, STOCK_SHA256, UPGRADE_FROM, components
 
 
 def run(exe, folder, *flags, expected=0):
-    cmd = [exe, "/S", "/LOCAL", "/LANG=es", f"/D={folder}", *flags]
+    cmd = [exe, "/S", "/LOCAL", "/LANG=en", f"/D={folder}", *flags]
     result = subprocess.run(cmd, timeout=60)
     assert result.returncode == expected, (exe.name, folder.name, result.returncode, expected)
 
@@ -49,7 +49,7 @@ def test(work, setup, stock, pads, previous):
         shutil.copyfile(stock, path / "iw5sp.exe")
         return path
 
-    target = fixture("Instalación de prueba")
+    target = fixture("Co-op test \u2713")
     game = target / "iw5sp.exe"
     backup = target / "mw3_splitscreen_backup/iw5sp.exe"
     directory = target / "mw3-pads"
@@ -57,6 +57,10 @@ def test(work, setup, stock, pads, previous):
     profile = target / "players2/mw3ss_profiles/guest_test.j2"
     profile.parent.mkdir(parents=True)
     profile.write_bytes(b"untouched")
+    identity = profile.with_suffix(".j2ui")
+    identity.write_bytes(b"profile identity")
+    sticks = profile.parent / "sticks.cfg"
+    sticks.write_bytes(b"controller settings")
     run(setup, target)
     assert sha256(game.read_bytes()).hexdigest() == PATCH_SHA256
     assert backup.read_bytes() == stock.read_bytes()
@@ -88,6 +92,7 @@ def test(work, setup, stock, pads, previous):
     assert not list(target.glob("*.lnk")) and game.read_bytes() == stock.read_bytes()
     assert ini.exists() and profile.read_bytes() == b"untouched"
     assert not (directory / "MW3Pads.dll").exists()
+    assert identity.read_bytes() == b"profile identity" and sticks.read_bytes() == b"controller settings"
     print("PASS: standalone uninstall restores stock, preserves settings and profiles")
 
     wrong = fixture("Incompatible")
@@ -102,7 +107,7 @@ def test(work, setup, stock, pads, previous):
     print("PASS: unrelated executable rejected with and without existing backup")
 
     target = fixture("Rollback")
-    unrelated = target / "MW3 Split Screen (Menú).lnk"
+    unrelated = target / "MW3 Split Screen (Menu).lnk"
     unrelated.write_bytes(b"keep existing link")
     module = target / "mw3-pads/MW3Pads.dll"
     module.parent.mkdir()
@@ -130,6 +135,24 @@ def test(work, setup, stock, pads, previous):
     print("PASS: setup restores pre-existing module and removes its uninstaller copy")
 
     for i, old in enumerate(previous):
+        # Only the known 1.0.0 setup supports the local test switch.
+        if sha256(old.read_bytes()).hexdigest() == "6d29620a7338981242724d2088c2323632b0678f96903ca113e5f1571c13db7c":
+            live = fixture(f"Full upgrade {i}")
+            run(old, live)
+            config = live / "mw3-pads/pads.ini"
+            config.write_bytes(b"[Controls]\r\nVibration=0\r\n")
+            run(setup, live)
+            assert sha256((live / "iw5sp.exe").read_bytes()).hexdigest() == PATCH_SHA256
+            assert (live / "mw3_splitscreen_backup/iw5sp.exe").read_bytes() == stock.read_bytes()
+            assert config.read_bytes() == b"[Controls]\r\nVibration=0\r\n"
+            for name, data in files.items():
+                if name != "pads.ini":
+                    assert (live / "mw3-pads" / name).read_bytes() == data, name
+            assert len(list(live.glob("*.lnk"))) == 2
+            run(setup, live, "/UNINSTALL")
+            assert (live / "iw5sp.exe").read_bytes() == stock.read_bytes()
+            assert not list(live.glob("*.lnk"))
+            print("PASS: full 1.0.0 install, upgrade, component refresh and restore")
         target = fixture(f"Upgrade {i}")
         saved = target / "mw3_splitscreen_backup"
         saved.mkdir()

@@ -161,8 +161,8 @@ void syncPlayerWorldWeapon(U32 slot, SpawnTelemetry* tel) {
     }
 }
 
-bool validateSpot(float x, float y, float refZ, int passEnt, float* outPos,
-                  const float* p0, bool requireWorldFloor, bool requireLOS) {
+bool standingFloor(float x, float y, float refZ, int passEnt, bool requireWorldFloor,
+                   float& floorZ) {
     TraceResult tr;
     const float start[3] = {x, y, refZ + 28.0f};
     const float end[3] = {x, y, refZ - 64.0f};
@@ -176,8 +176,8 @@ bool validateSpot(float x, float y, float refZ, int passEnt, float* outPos,
     if (requireWorldFloor && tr.hitId != ENTITYNUM_WORLD) {
         return false;
     }
-    const float floorZ = start[2] + (end[2] - start[2]) * tr.fraction + 1.0f;
-    if (absF(floorZ - refZ) > 24.0f) {
+    floorZ = start[2] + (end[2] - start[2]) * tr.fraction + 1.0f;
+    if (!isFiniteFloat(floorZ) || absF(floorZ - refZ) > 24.0f) {
         return false;
     }
 
@@ -188,6 +188,14 @@ bool validateSpot(float x, float y, float refZ, int passEnt, float* outPos,
     if (tr.allsolid || tr.startsolid || tr.fraction < 1.0f) {
         return false;
     }
+    return true;
+}
+
+bool validateSpot(float x, float y, float refZ, int passEnt, float* outPos,
+                  const float* p0, bool requireWorldFloor, bool requireLOS) {
+    float floorZ;
+    if (!standingFloor(x,y,refZ,passEnt,requireWorldFloor,floorZ)) return false;
+    TraceResult tr;
 
     // Umbrella / awning / canopy headroom check using TRACE_MASK_SHOT over the standing column
     // plus 4 horizontal offset rays so player never spawns under cafe umbrellas or low ledges.
@@ -294,6 +302,7 @@ void handle_split_spawn(U32 mode, U32 slot, float* origin, float* angles, SpawnT
     if (slot >= 32u || !telemetry) return;
 #if MENU_DATA_ADDRESS
     if (story::state().playing) {
+        if (mode==0 && slot<2) telemetry->weapons[slot]={};
         if (mode==1 && slot==1) story::update(telemetry);
         return;
     }

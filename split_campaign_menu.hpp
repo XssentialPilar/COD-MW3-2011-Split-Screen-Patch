@@ -16,8 +16,8 @@ bool build(MenuStorage& s,const Byte* source) {
     const auto* back=appendScript(s,returnToJoin);
     s.campaignBack=appendScript(s,"\"close\" \"self\" ; \"open\" \"main_campaign\" ; ");
     s.campaignNext=appendScript(s,"\"close\" \"self\" ; \"open\" \"mw3_cp_mission\" ; ");
-    s.campaignMission=cloneTextPanel(s,source,"mw3_cp_mission","CAMPA\xD1" "A - PANTALLA DIVIDIDA",
-        "MARTES NEGRO","VOLVER",start,back,back);
+    s.campaignMission=cloneTextPanel(s,source,"mw3_cp_mission","CAMPAIGN - SPLIT SCREEN",
+        "BLACK TUESDAY","BACK",start,back,back);
     return start && back && s.campaignBack && s.campaignNext && s.campaignMission && s.guestContinue;
 }
 void bind(MenuStorage& s,bool campaign) {

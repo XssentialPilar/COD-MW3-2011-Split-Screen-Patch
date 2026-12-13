@@ -117,6 +117,29 @@ void registerGuestHud() {
 }
 U32 tid() { U32 id; asm volatile("movl %%fs:0x24, %0":"=r"(id)); return id; }
 
+// IW5's PC aspect presets can select a non-square pixel width. Keep full
+// bleed backgrounds in native units. Hit tests and labels share the inverse.
+void uniform(ScreenPlacement& p,float scale) {
+    p.scaleVirtualToReal[0]=p.scaleVirtualToReal[1]=scale;
+    p.scaleRealToVirtual[0]=p.scaleRealToVirtual[1]=1.f/scale;
+    p.subScreenLeft=(p.realViewportSize[0]-640.f*scale)*.5f;
+    for (U32 axis=0;axis<2;++axis) {
+        const float base=p.realViewportBase[axis], inv=p.scaleRealToVirtual[axis];
+        p.virtualViewableMin[axis]=(p.realViewableMin[axis]-base)*inv;
+        p.virtualViewableMax[axis]=(p.realViewableMax[axis]-base)*inv;
+        p.virtualTweakableMin[axis]=(p.realTweakableMin[axis]-base)*inv;
+        p.virtualTweakableMax[axis]=(p.realTweakableMax[axis]-base)*inv;
+    }
+}
+void squarePixels(U32 address) {
+    auto& p=*reinterpret_cast<ScreenPlacement*>(address);
+    const float w=p.realViewportSize[0], h=p.realViewportSize[1];
+    if (!(w>=2 && h>=2)) return;
+    const float fit=w/640.f<h/480.f ? w/640.f : h/480.f;
+    if (__builtin_fabsf(p.scaleVirtualToReal[0]-fit)<.00001f &&
+        __builtin_fabsf(p.scaleVirtualToReal[1]-fit)<.00001f) return;
+    uniform(p,fit);
+}
 void prepare(ScreenPlacement& p, const ScreenPlacement& original, U32 seat) {
     p = original;
     const float w=p.realViewportSize[0], h=p.realViewportSize[1];
@@ -135,23 +158,18 @@ void prepare(ScreenPlacement& p, const ScreenPlacement& original, U32 seat) {
     p.realViewableMax[1]*=ratio;
     p.realTweakableMin[1]*=ratio;
     p.realTweakableMax[1]*=ratio;
-    p.scaleVirtualToReal[0]=scale;
-    p.scaleVirtualToReal[1]=scale;
-    p.scaleRealToVirtual[0]=1.f/scale;
-    p.scaleRealToVirtual[1]=1.f/scale;
     p.scaleVirtualToFull[0]=w/640.f;
     p.scaleVirtualToFull[1]=rows/480.f;
-    p.subScreenLeft=(w-640.f*scale)*0.5f;
-    for (U32 axis=0;axis<2;++axis) {
-        const float base=p.realViewportBase[axis], inv=p.scaleRealToVirtual[axis];
-        p.virtualViewableMin[axis]=(p.realViewableMin[axis]-base)*inv;
-        p.virtualViewableMax[axis]=(p.realViewableMax[axis]-base)*inv;
-        p.virtualTweakableMin[axis]=(p.realTweakableMin[axis]-base)*inv;
-        p.virtualTweakableMax[axis]=(p.realTweakableMax[axis]-base)*inv;
-    }
+    uniform(p,scale);
 }
 }
 extern "C" __attribute__((section(".entry"))) void split_hud(U32 tag) {
+    if (tag==4) {
+        squarePixels(0xB4DC90);
+        squarePixels(0xB4DD00);
+        squarePixels(0xB4DD70);
+        return;
+    }
     if (tag==3) { registerGuestHud(); return; }
     Hud& s=hud();
     if (tag==0 || tag>2) { s.thread=0; return; }

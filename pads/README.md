@@ -1,40 +1,38 @@
-# Mandos PlayStation en MW3 local
+# Controllers and feedback
 
-MW3 Native Split Screen 1.0.0 incluye el módulo x86 MW3Pads, SDL3, Opus y los ajustes iniciales. Se cargan desde la carpeta **mw3-pads**. El instalador conserva los perfiles y el archivo **pads.ini** existente. Para consultar los valores de fábrica abre **pads.default.ini**.
+MW3 Native Split Screen 1.1.0 includes MW3Pads, SDL3, statically linked Opus and the default configuration. The game loads them from `mw3-pads`. Updates keep your `pads.ini`. Use `pads.default.ini` for reference.
 
-## Qué esperar
+## Getting connected
 
-| Mando | Identificación y conexión | Funciones que puede usar el juego |
-| --- | --- | --- |
-| DualShock 2 y adaptadores PS1/PS2 | Mapeos de SDL y adaptadores identificados. El mando original necesita un adaptador | Botones y ejes. La vibración y la lectura de presión dependen del adaptador y del controlador |
-| Sixaxis y DualShock 3 | USB o Bluetooth con un controlador compatible. Pueden anunciar el mismo modelo | Acelerómetro y lectura de presión si se exponen. Vibración en DS3. Para Sixaxis usa el perfil sin motores |
-| DualShock 4 | Primera y segunda revisión, USB, Bluetooth y adaptador Sony | Vibración, luz, giroscopio, acelerómetro, clic y dos contactos táctiles según el dispositivo |
-| DualSense | USB o Bluetooth con identificación Sony | Funciones anteriores, botón del micrófono asignable, resistencia en L2 y R2, háptica por USB compatible y transporte Bluetooth experimental para háptica y sonido |
-| DualSense Edge | Identificación propia por USB o Bluetooth | Añade palancas traseras y botones Fn si el firmware los entrega por separado |
+Open Split Screen with the device Player 1 will use. Join with the other controller or press Tab for a keyboard. If Player 1 opened the menu with a pad, Tab gives Player 2 the regular mouse and keyboard. Otherwise it gives Player 2 the dedicated number pad layout. In Survival, press D-pad Up to ready up between waves. Keyboard players use the PC ready binding (normally F5) or number pad divide for shared controls.
 
-El módulo admite cuatro mandos PlayStation y el juego asigna dos plazas. El primer dispositivo que controla el menú puede ser J1. El otro jugador se une con Cruz o Tab. Para prepararse entre oleadas se usa la cruceta arriba, la tecla de PC configurada para `skip` (F5 por defecto) o la división del teclado numérico si J2 comparte el teclado. Los botones Select y Start se presentan como tales en PS2 y PS3. PS4 usa Share y Options, y PS5 usa Create y Options.
+| Hardware | Support depends on the features exposed by Windows |
+| --- | --- |
+| Xbox and XInput | Standard actions, Xbox prompts and vibration on supported devices |
+| PS1 or DualShock 2 with an adapter | Buttons and axes. Pressure and vibration depend on the adapter and driver |
+| Sixaxis and DualShock 3 | USB or Bluetooth with a compatible driver. Some devices share a model ID. Use the Sixaxis preset for a pad without motors |
+| DualShock 4, both revisions | USB, Bluetooth or Sony adapter. Light bar, motion sensors, two touch points and vibration when available |
+| DualSense | Motion, touch, microphone button mapping, trigger effects, supported USB haptics and experimental Bluetooth features |
+| DualSense Edge | Adds separate rear and Fn buttons when the firmware exposes them |
 
-La identidad depende de lo que publica Windows. Una aplicación que expone únicamente un mando virtual de Xbox impide identificar el modelo de PlayStation y sus sensores. Si expone a la vez el mando virtual y el físico, puede haber entradas duplicadas. En ese caso conviene utilizar solo una vía de entrada para este juego. El módulo no instala controladores ni modifica Steam Input, el emparejamiento, los perfiles internos del Edge o la configuración de audio del sistema.
+If a translation layer exposes only a virtual Xbox device, the game shows Xbox prompts and cannot identify the original sensors. If the physical and virtual devices are both visible, use one input path to avoid duplicates. The module leaves system audio defaults, controller pairing, Steam Input and onboard profiles alone.
 
-## Opciones dentro del juego
+## Options > Controls
 
-En **Opciones → Controles**, desde el menú principal o la pausa, puedes elegir **Vibración** y alternar **Sí** y **No**. La selección es común para este ejecutable y se conserva en `mw3-pads/pads.ini`, sección `[Controls]`. Las órdenes de cada jugador se calculan y se envían por separado. Las dos partidas y los perfiles de prueba mantienen sus propios archivos.
+- **P1 sensitivity** and **P2 sensitivity** adjust both look axes independently from 1 to 10. Level 5 is the default. Both levels are saved in `players2/mw3ss_profiles/sticks.cfg`.
+- **Vibration** is a shared preference in the Controls section of `pads.ini`. Each device receives its own feedback. Pause and loss of focus stop gameplay feedback.
+- **Light bar** uses blue for P1 and amber for P2. Damage shifts the color toward red. At 30 health or below the light pulses red.
+- **Adaptive triggers**, **Gyro aiming** and **Touchpad gestures** depend on the hardware reported by Windows. A manual model override alone cannot unlock features requiring physical identification.
+- **Haptic feedback** synthesizes two channels from game events. It requires vibration. The driver can fall back to conventional rumble. Turn off haptic feedback if an advanced connection accepts data but produces no sensation.
+- **Controller speaker** and **Bluetooth headset** are alternative experimental routes for DualSense and Edge. Both start off. The headset plugs into the controller. Only the game output is duplicated during play. This requires Windows process audio capture on build 20348 or later. The microphone is never recorded.
 
-- **Barra de luz** aparece con un mando compatible a partir del DualShock 4. J1 usa azul y J2 ámbar. Al recibir daño, la luz tiende al rojo. Con 30 puntos de salud o menos, pulsa en rojo. Los efectos de partida se detienen al perder el foco o pausar.
-- Un DualSense o Edge identificado por modelo, dispositivos físicos de Windows, sensores y panel táctil permite mostrar **Gatillos adaptativos**, **Apuntar con giroscopio** y **Gestos del panel táctil**. Elegir un modelo manualmente en el INI no basta para activar estas funciones. Un dispositivo que oculte esos datos podría no ser reconocido.
-- **Respuesta háptica** utiliza los eventos de juego para sintetizar dos canales de vibración. Requiere activar **Vibración**. Si la vía avanzada falla, se solicita vibración convencional cuando el mando la ofrece. Si la conexión acepta los paquetes y no se siente el efecto, desactiva **Respuesta háptica** para usar los motores compatibles.
-- **Altavoz del mando** y **Auriculares Bluetooth** son alternativas para el DualSense y Edge conectados por Bluetooth. Están desactivadas inicialmente. Los auriculares se conectan a la toma del mando. Solo se duplica la salida de este juego durante la partida. No se cambia el dispositivo de Windows, no se transmite el sonido de otras aplicaciones y no se captura el micrófono. Se necesita la captura por proceso de Windows, compilación 20348 o posterior.
-- El catálogo nativo contiene los 136 gráficos de PlayStation. Las variantes con acción asociada aparecen según el modelo y el contexto. Los diseños sin acción permanecen disponibles mediante `[PS:nombre]`, con los identificadores de [index.json](../assets/playstation/index.json).
+The [PlayStation prompt index](../assets/playstation/index.json) includes 136 designs. Bound variants follow device and context. Use `[PS:name]` with an index name for other variants.
 
-### Bluetooth experimental
+## Device settings
 
-Sony documenta el uso por cable de la háptica y del conector de auriculares en PC. La vía inalámbrica de esta versión es experimental. No hay confirmación física con DualSense ni Edge. El código genera paquetes de háptica estéreo PCM de 3 kHz y audio Opus de 48 kHz. Las pruebas locales verifican el formato, el CRC, la decodificación de audio y la apertura de WASAPI. No prueban la respuesta del firmware ni la sincronización del sonido con el mando. Para omitir esta vía, usa `BluetoothHaptics=0` y vuelve a conectar el dispositivo.
+Settings are read on connection. A full device identifier from your private `pads.log` takes priority over a model section, followed by `[Default]`. The identifier can change with a USB port or transport. Device enumeration order can differ from player order. Do not publish your log.
 
-## Configuración por mando
-
-El archivo activo es `Juego/mw3-pads/pads.ini`. Se lee al conectar el mando. El registro `pads.log` muestra las funciones disponibles, el tipo de enlace y un identificador basado en la ruta del dispositivo. La enumeración interna del registro puede diferir de J1 o J2. Un cambio de puerto USB o de transporte puede cambiar el identificador. La sección específica del dispositivo tiene prioridad sobre la del modelo y los valores de `[Default]`.
-
-Ejemplo para un DualShock 4 de segunda revisión
+Example for a second-generation DualShock 4
 
 ```ini
 [054C:09CC]
@@ -43,36 +41,28 @@ Swipes=1
 Vibration=90
 ```
 
-- `Gyro` y `Tilt` admiten 0–200. Ambos empiezan desactivados. Con L2 presionado, el giroscopio ajusta la cámara. Si se desactiva o no está disponible, se puede habilitar la inclinación mediante el acelerómetro.
-- `Swipes=1` convierte un deslizamiento de un dedo en una pulsación de cruceta. El clic táctil equivale a Share o Create. Las lecturas de dos dedos y la presión de botones se registran en el estado del mando. MW3 sigue tratando los botones frontales como digitales.
-- `Vibration` admite 0–150, con 100 como valor inicial. `Adaptive` admite 0–100 y empieza en 75. Cero desactiva el efecto correspondiente. `Lights=0` omite las luces asignadas por el mod. La entrada y la vibración se procesan por separado para cada jugador. Tras 150 ms sin órdenes vigentes se solicita el cese de los efectos.
-- `USBHaptics=1` habilita la síntesis de pulsos a partir de eventos del juego en los dos canales traseros de una salida USB de cuatro canales a 48 kHz. Solo se usa una salida activa con el mismo identificador de contenedor físico que el mando. Admite flotante de 32 bits y PCM de 16 bits. La señal de los canales delanteros es cero. Si la comprobación falla o se pierde la salida, se intenta la vibración convencional. En Bluetooth se usa el transporte descrito arriba o la vibración convencional.
-- `RearRight`, `RearLeft`, `FnRight`, `FnLeft`, `TouchClick` y `MicButton` aceptan los valores de la tabla. La asignación del botón del micrófono no cambia el silencio del sistema. Si las palancas del Edge ya duplican botones en el perfil del mando, el valor 0 desactiva la asignación adicional.
-- `Model` acepta `Auto`, `DS2`, `Sixaxis`, `DS3`, `DS4`, `DS4v2`, `DS4Adapter`, `DualSense`, `Edge` u `Off`. Off excluye ese dispositivo del módulo SDL. La vía anterior WinMM puede seguir disponible. Para corregir una identificación, copia la sección completa entre corchetes de `pads.log` y añade el modelo correcto. Un adaptador sin mapeo puede requerir una línea de SDL en `mw3-pads/gamecontrollerdb.txt` antes de poder usar un perfil.
+| Setting | Meaning |
+| --- | --- |
+| Gyro, Tilt | Range 0–200, initially off. Motion adjusts the camera while L2 is held. Tilt can use the accelerometer if gyro is unavailable |
+| Swipes | Set to 1 for one-finger D-pad gestures. Touch click defaults to Share or Create |
+| Vibration, Adaptive | Range 0–150 and 0–100 respectively. Defaults are 100 and 75. Zero disables that effect |
+| Lights | Set to 0 to suppress the mod's lighting |
+| USBHaptics | Set to 1 for rear-channel output on a matched 48 kHz four-channel USB device. The front channels stay silent. Supports 32-bit float or 16-bit PCM |
+| BluetoothHaptics | Set to 0 and reconnect to skip the experimental wireless transport |
 
-| Valor | Función | Valor | Función |
+Assign `RearRight`, `RearLeft`, `FnRight`, `FnLeft`, `TouchClick` and `MicButton` using these values. Use zero to avoid duplicate Edge mappings. MicButton does not change the system mute state.
+
+| Value | Action | Value | Action |
 | --- | --- | --- | --- |
-| 0 | Desactivado | 16 | Start u Options |
-| 1, 2, 4, 8 | Arriba, abajo, izquierda, derecha | 32 | Select, Share o Create |
+| 0 | Disabled | 16 | Start or Options |
+| 1, 2, 4, 8 | Up, Down, Left, Right | 32 | Select, Share or Create |
 | 64, 128 | L3, R3 | 256, 512 | L1, R1 |
-| 4096, 8192 | Cruz, círculo | 16384, 32768 | Cuadrado, triángulo |
+| 4096, 8192 | Cross, Circle | 16384, 32768 | Square, Triangle |
 
-## Verificación y límites
+## Build and verification
 
-En la sesión de Resistance se identificó un DualShock 4 v2 por cable con giroscopio y acelerómetro activos, dos contactos táctiles disponibles y vibración dirigida a J1. No se midió físicamente la sensación de vibración. Las pruebas virtuales cubren dos mandos, sensores, contactos, salida háptica sintetizada, desactivación de gatillos, reconexión e independencia de los jugadores. Queda por probar el resto de modelos y enlaces físicos.
+Run `./pads/build.ps1 -Test` from the source root with PowerShell, tar, CMake, Ninja and LLVM-MinGW x86. The script verifies the [SDL 3.4.22](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22) and [Opus 1.6.1](https://downloads.xiph.org/releases/opus/) archives before building. Use `-Sdk`, `-Opus` and `-OutputDir` for local paths.
 
-No todos los accesorios exponen sus funciones en Windows. El audio de voz, el altavoz, los auriculares y la programación interna de perfiles no forman parte del módulo. Los informes avanzados pueden requerir apagar y volver a encender el mando al pasar a una aplicación antigua.
+The virtual tests cover independent effects, hotplug, touch, sensors, watchdogs, USB routing, Bluetooth packet checksums and Opus round trips. Wireless haptics use stereo PCM at 3 kHz and audio uses Opus at 48 kHz. These tests do not establish physical sensation, firmware behavior or audio sync on DualSense and Edge. An older application may need a controller power cycle after enhanced reports.
 
-## Compilar
-
-Desde la raíz del proyecto, con PowerShell, tar, CMake, Ninja y LLVM-MinGW x86 disponibles, ejecuta `./pads/build.ps1 -Test`. El script descarga [SDL 3.4.22](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.22) y verifica el SHA-256 del paquete. Verifica también [libopus 1.6.1](https://opus-codec.org/downloads/) y lo enlaza estáticamente. Acepta `-Sdk` con la ruta local de i686-w64-mingw32 y `-Opus` con el árbol de fuentes que contiene `b32/libopus.a`. Copia `MW3Pads.dll`, `SDL3.dll`, `SDL3-LICENSE.txt`, `OPUS-LICENSE.txt` y `pads.ini` de `pads/bin` a `mw3-pads` junto al ejecutable generado con el soporte del menú local. Conserva las personalizaciones del archivo INI.
-
-## Referencias técnicas
-
-- [Captura de audio por proceso en Windows](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/).
-- [Transporte experimental de háptica y audio](https://github.com/hbashton/DS4Windows/blob/main/docs/dualsense-bluetooth-audio-haptics.md) y [enrutamiento de altavoz y auriculares](https://github.com/Kodzinho/DualSense-Bluetooth-Audio).
-
-- Sony describe las conexiones y los límites de la háptica de [DualSense en Windows](https://www.playstation.com/en-gb/support/hardware/pair-dualsense-controller-bluetooth/) y la compatibilidad del [DualSense Edge](https://www.playstation.com/en-us/support/hardware/dualsense-edge-other-devices/).
-- Nefarius documenta la [identidad USB compartida de los adaptadores PS2](https://docs.nefarius.at/projects/DsHidMini/v3/PS1-PS2-USB-Adapters/) y los [modos HID de PS3](https://docs.nefarius.at/projects/DsHidMini/v3/HID-Device-Modes-Explained/). Windows permite consultar el [descriptor del puerto](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbioctl/ni-usbioctl-ioctl_usb_get_node_connection_information_ex).
-- SDL publica la [compatibilidad PS3](https://wiki.libsdl.org/SDL3/SDL_HINT_JOYSTICK_HIDAPI_PS3), los [informes avanzados](https://wiki.libsdl.org/SDL3/SDL_HINT_JOYSTICK_ENHANCED_REPORTS), la [actualización desde otro hilo](https://wiki.libsdl.org/SDL3/SDL_UpdateGamepads) y un [ejemplo de efectos de gatillos](https://github.com/libsdl-org/SDL/blob/release-3.4.22/test/testcontroller.c).
-- Como referencia técnica para la separación de canales se consultó [DualSense Haptics](https://github.com/sendement/dualsense-haptics). Esta implementación usa WASAPI en Windows.
+Technical references include [SDL enhanced reports](https://wiki.libsdl.org/SDL3/SDL_HINT_JOYSTICK_ENHANCED_REPORTS), [SDL controller tests](https://github.com/libsdl-org/SDL/blob/release-3.4.22/test/testcontroller.c) and [DualSense Haptics](https://github.com/sendement/dualsense-haptics).

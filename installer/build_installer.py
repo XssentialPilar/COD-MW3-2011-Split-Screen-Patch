@@ -19,17 +19,19 @@ INST_DIR = Path(__file__).resolve().parent
 OUTPUT_EXE = ROOT / "MW3_Native_SplitScreen_Setup.exe"
 STOCK_SHA256 = "91948eeeab3338f8855f8d03d26f9f0e934cbcd7f21d26b80211ed4c7d650397"
 PAYLOAD_MAGIC = 0x5033574D  # "MW3P"
-VERSION = "1.0.0"
-PATCH_SHA256 = "38c6b9fd00828c2217e4d11781a878b48ce4d96940cb225ebc75992045084d4d"
+VERSION = "1.1.0"
+PATCH_SHA256 = "e8b91b0b426f70794aed81db4080d865312da24a9861de0b0d89323e3874e55c"
 PADS_HASHES = {
     "MW3Pads.dll": "0f8b018553a64b4547ce8aeabc9593588d99a94a5fb667f00685109f6ef2ec6d",
     "SDL3.dll": "7edca2cb5de04f788dff650791f28d2f47c3e9dd55a8eaf847254a0a3dbbb13c",
     "SDL3-LICENSE.txt": "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd",
     "OPUS-LICENSE.txt": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551",
 }
-# Both previous setup programs wrote a different build. Never replace an
+# Accept only verified prior builds. Never replace an
 # unrelated executable just because an old stock backup happens to exist.
 UPGRADE_FROM = (
+    "38c6b9fd00828c2217e4d11781a878b48ce4d96940cb225ebc75992045084d4d",  # 1.0.0
+    "56a31cfa01b061a83ccbcf122ac0774a6f8724b9e8394a2cb608772824e2d731",  # preview
     "c834011b0ef81aca43908fc7bce2d50b37317e3919097aac0cd9e975d9e533e7",
     "98c4dc40ca219e0b138e13684cfa17766c96ae6225995da0755e89bde8a1064e",
 )
@@ -61,7 +63,7 @@ def components(pads: Path) -> dict[str, bytes]:
     for name, expected in PADS_HASHES.items():
         data = (pads / name).read_bytes()
         if hashlib.sha256(data).hexdigest() != expected:
-            raise ValueError(f"Unexpected 1.0.0 dependency: {name}")
+            raise ValueError(f"Unexpected 1.1.0 dependency: {name}")
         files[name] = data
     files["pads.ini"] = (ROOT / "pads/pads.ini").read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8")
     files["pads.default.ini"] = files["pads.ini"]
@@ -109,7 +111,7 @@ def build_payload(payload_path: Path, stock_path: Path, patched_path: Path) -> N
         raise ValueError("Expected the supported stock executable and a larger patched build")
     patched_hash = hashlib.sha256(patched).digest()
     if patched_hash.hex() != PATCH_SHA256:
-        raise ValueError("This setup requires the verified 1.0.0 Special Ops build")
+        raise ValueError("This setup requires the verified 1.1.0 local co-op build")
     for platform in ("xbox", "playstation"):
         atlas = (ROOT / "assets" / platform / "buttons.bgra").read_bytes()
         if not atlas or atlas not in patched:
@@ -149,7 +151,7 @@ def verify_xp_pe(exe_path: Path) -> None:
         if dll not in ALLOWED_XP_DLLS:
             raise AssertionError(f"Forbidden non-XP / CRT DLL import detected: {dll}")
     info = pe.VS_FIXEDFILEINFO[0]
-    assert info.FileVersionMS == info.ProductVersionMS == 0x10000
+    assert info.FileVersionMS == info.ProductVersionMS == 0x10001
     assert info.FileVersionLS == info.ProductVersionLS == 0
     assert not (info.FileFlags & 2), "Unexpected prerelease flag"
     assert opt.CheckSum == pe.generate_checksum()

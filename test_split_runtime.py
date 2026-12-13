@@ -416,6 +416,19 @@ def test_guest_inventory(path):
         g.op(2)
         assert (g.word(0x9950C8),g.word(0x9950D4))==(123,456)
     print("PASS: native guest inventory and equipment clock through idle timeout, host untouched")
+    g.put(0x9950cc,113)
+    g.put(0x9950c0,221)
+    for now,stance,stamp in ((30300,2,30300),(30400,2,30300),(30600,1,30600),(30800,0,30800)):
+        g.put(0x984b78,now)
+        g.put(g.guest_field(0x984b94),stance)
+        assert g.op(1)
+        assert g.op(26)==stance
+        assert g.word(g.guest_field(0x9950cc))==stamp
+        assert g.word(g.guest_field(0x9950c0))==stamp
+        g.op(2)
+        assert (g.word(0x9950cc),g.word(0x9950c0))==(113,221)
+        assert g.op(26)==g.word(0x984b94)&3
+    print("PASS: independent native stance and compass clocks on crouch, hold, prone and stand")
 
 
 def test_hud(path):
@@ -429,10 +442,21 @@ def test_hud(path):
     def pair(addr,x,y):
         g.cpu.mem_write(addr,struct.pack("<ff",x,y))
     for w,h in ((1280,960),(1280,1024),(1920,1200),(1920,1080),(3440,1440),(5120,1440),(641,481)):
-        for base in (0xB4DC90,0xB4DD70):
+        for base in (0xB4DC90,0xB4DD00,0xB4DD70):
+            pair(base,w/640,h/480)
+            pair(base+8,w/640,h/480)
+            pair(base+16,640/w,480/h)
             pair(base+32,w,h)
             pair(base+56,0.02*w,0.02*h)
             pair(base+64,0.98*w,0.98*h)
+        g.call(entry,4)
+        for base in (0xB4DC90,0xB4DD00,0xB4DD70):
+            sx,sy,fx,fy,ix,iy=struct.unpack("<6f",g.cpu.mem_read(base,24))
+            assert abs(sx-sy)<1e-5 and abs(sx-min(w/640,h/480))<1e-5
+            assert abs(fx-w/640)<1e-5 and abs(fy-h/480)<1e-5
+            assert abs(ix*sx-1)<1e-5 and abs(iy*sy-1)<1e-5
+            left,=struct.unpack("<f",g.cpu.mem_read(base+104,4))
+            assert abs(left+320*sx-w/2)<.001
         saved=bytes(g.cpu.mem_read(0xB4DC90,108))
         views=[]
         for seat in range(2):
@@ -672,9 +696,18 @@ def test_campaign(path):
             loc=g.call(0x549a76)
             assert bytes(g.cpu.mem_read(loc,4))==(b'coop' if pair else b'save')
     print("PASS: campaign admission, solo, network, unsupported maps and isolated save path")
+    npc=host+624*28
+    # Exercise the real lookup and both paths at the caller's stack depth.
+    # A poisoned stack must never determine which bones will be hidden.
+    for playing,entity in ((0,host),(0,guest),(1,npc),(1,host),(1,guest)):
+        g.put(state+4,playing)
+        g.cpu.mem_write(g.stack+0x54,b'\xa5'*32)
+        assert g.call(g.target(0x5bbed0),entity)==0
+        mask=bytes(24) if playing and entity!=npc else b'\xa5'*24
+        assert bytes(g.cpu.mem_read(g.stack+0x54,32))==b'\xa5'*4+mask+b'\xa5'*4
+    print("PASS: first campaign body visibility mask for both players, bounded and isolated")
     for pc in (0x45bb20,0x5bbea0,0x47ef00,0x423c90,0x46e650,0x5267a0,0x52b6b0,0x57e5b0,0x48d3a0):
         g.cpu.mem_write(pc,b'\xc3')
-    npc=host+624*28
     for i,entity in enumerate((host,guest,npc)):
         sent=g.model+0x200+i*0x60
         g.put(entity+0x114,sent)
@@ -690,7 +723,36 @@ def test_campaign(path):
                (0x1e06980,guest),(0x1e02b0c,4),(g.arena+0x8190,6)):
         g.put(adr,v)
     g.cpu.mem_write(g.model+0x500,b'body_rangers_bdu_assault_a\0')
+    for idx,part in ((4,b'weapon_m4_sp_iw5'),(5,b'head_tank_b')):
+        g.put(0x13c0220+4*idx,g.model+0x700+4*idx)
+        g.put(g.model+0x700+4*idx,g.model+0x500+32*idx)
+        g.cpu.mem_write(g.model+0x500+32*idx,part+b'\0')
+    g.put(npc+0x1e0,4 | 5<<16)
+    g.put(npc+0x21e,32 | 1<<16)
+    g.put(npc+0x134,2)
     g.cpu.mem_write(g.model+0x1044,b'Pvt. Test\0')
+    traces=[]
+    def floor(cpu,pc,size,user):
+        esp=cpu.reg_read(UC_X86_REG_ESP)
+        result,start,end,bounds,skip,mask=struct.unpack('<6I',cpu.mem_read(esp+4,24))
+        assert (bounds,skip,mask)==(0x870f60,1,0x2810011)
+        x,y,z=struct.unpack('<3f',cpu.mem_read(start,12))
+        dest=struct.unpack('<3f',cpu.mem_read(end,12))[2]
+        traces.append((x,y,z))
+        if not allow or (x==100 and y==0 and dest<z):
+            cpu.mem_write(result+41,b'\1')
+        else:
+            fraction=(z+2)/(z-dest) if dest<z else 1.
+            cpu.mem_write(result,struct.pack('<4f',fraction,0,0,1))
+            g.put(result+32,1022)
+    g.cpu.mem_write(0x484370,b'\xc3')
+    g.cpu.hook_add(UC_HOOK_CODE,floor,begin=0x484370,end=0x484370)
+    allow=False
+    g.call(g.target(0x52efa0),guest)
+    assert g.word(state+32)==5 and not g.word(state+24) and not g.word(qs+0x330)
+    assert not g.word(guest+0x25c) and not g.word(state+12)
+    allow=True
+    traces.clear()
     for linked,visible in ((True,0),(False,1),(True,0),(False,1)):
         g.put(host+0x1d4,int(linked))
         g.call(g.target(0x52efa0),guest)
@@ -704,14 +766,127 @@ def test_campaign(path):
             assert bytes(g.cpu.mem_read(name,10))==b'Pvt. Test\0'
             assert g.word(state+12)==npc and g.word(qs+0x330)==36
             assert g.word(guest+0x25c)==3
+            assert g.word(guest+0x1e0)==5 and g.word(guest+0x21e)&0xffff==1
+            assert g.word(guest+0x134)==1 and g.word(npc+0x1e0)==4 | 5<<16
+    assert traces[0]==(100.,0.,28.) and len(traces)==4
+    landing=struct.unpack('<3f',g.cpu.mem_read(qs+28,12))
+    assert landing[:2]==(68.,-32.) and abs(landing[2]+1)<1e-4
+    print("PASS: campaign checks ground, standing clearance and path once before transfer")
+    # Inventory transitions, AI retirement and reuse of the same slot
+    # must not trigger another handoff or interrupt the split picture.
+    g.put(qs+0x1c,0x43200000)
+    g.put(qs+0x330,87)
+    for k in (0x330,0x108):
+        g.put(ps+k,0)
+        g.call(g.target(0x52efa0),guest)
+        assert g.word(state+8) and g.word(state+12)==npc
+    g.put(npc+0xb0,0)
+    g.call(g.target(0x52efa0),guest)
+    assert not g.word(state+12) and not g.word(state+16) and g.word(state+8)
+    g.put(npc+0xb0,1)
+    g.put(npc+0xec,0x43480000)
+    g.put(ps+0x108,169)
+    g.put(ps+0x330,36)
+    g.cpu.mem_write(g.model+0x1044,b'Other\0')
+    for restart in (False,True):
+        if restart:
+            g.call(g.target(0x515fbc))
+            assert not g.word(state+8) and not g.word(state+24)
+        for movie in (0,1,0):
+            g.put(ps+4,movie)
+            g.call(g.target(0x52efa0),guest)
+            assert g.word(state+8)==1-movie and not g.word(state+12)
+            assert g.word(qs+0x1c)==0x43200000 and g.word(qs+0x330)==87
+            assert g.word(npc+0xec)==0x43480000
+            assert bytes(g.cpu.mem_read(state+68,10))==b'Pvt. Test\0'
+    print("PASS: campaign fixed soldier, continuous play and checkpoint without respawn")
+    print("PASS: campaign head/tag retained without duplicate gear or recycled actor")
     print("PASS: mission actor name, handoff, guest input suppression and cinematic return")
+    model,obj,bind,pose,parents,mask=[g.model+i*0x1000 for i in range(2,8)]
+    g.put(0x13c0220+12,model)
+    g.put(model+4,0x106)
+    g.put(model+0x28,parents)
+    g.put(parents+4,4)
+    g.put(model+0x38,bind)
+    g.put(obj+0x78,pose)
+    g.put(host+0x25c,3)
+    g.cpu.mem_write(0x630b50,b'\xc3')
+    g.cpu.mem_write(bind+32,struct.pack('<4f',-.5,-.5,-.5,.5))
+    spine=pose+5*32
+    original=struct.pack('<4f',0,0,0,1)
+    for seat,pitch in enumerate((30.,-30.)):
+        ctrl=0xa862c0+72*seat
+        g.put(0x9ac010+0x194*seat+0x34,ctrl)
+        g.cpu.mem_write(ctrl,struct.pack('<6f',pitch*.4,0,0,pitch*.6,0,0))
+        g.put(obj+4,(seat+1)<<16)
+        g.put(mask,0x4000000)
+        g.cpu.mem_write(spine,original)
+        hook=g.target((0x47bfb9,0x4bdac4)[seat])
+        g.call(hook,model,obj+20,1,mask,0,0)
+        corrected=bytes(g.cpu.mem_read(spine,16))
+        x,y,z,w=struct.unpack('<4f',corrected)
+        assert abs(x*x+y*y+z*z+w*w-1)<1e-5 and abs(y-x-pitch/30*.258819)<1e-5
+        g.put(mask,0)
+        g.call(hook,model,obj+20,1,mask,0,0)
+        assert g.cpu.mem_read(spine,16)==corrected
+        g.put(mask,0x4000000)
+        g.put(obj+4,3<<16)
+        g.call(hook,model,obj+20,1,mask,0,0)
+        assert g.cpu.mem_read(spine,16)==corrected
+    print("PASS: independent campaign spine pitch, normalized rotations, cached bones and NPC guard")
 
+
+def mock_local_files(g, files):
+    """In-memory Win32 files for the staged PE, including atomic replacement."""
+    def name(a):
+        return bytes(g.cpu.mem_read(a,150)).split(b'\0')[0]
+    opened={}
+    def create(p,access,*args):
+        path=name(p)
+        if access==0x40000000: files[path]=b''
+        if path not in files: return 0xffffffff
+        opened[321]=[path,0]
+        return 321
+    def read(h,p,n,count,_):
+        path,offset=opened[h]
+        data=files[path][offset:offset+n]
+        if data: g.cpu.mem_write(p,data)
+        opened[h][1]+=len(data)
+        g.put(count,len(data))
+        return 1
+    def write(h,p,n,count,_):
+        files[opened[h][0]]=bytes(g.cpu.mem_read(p,n))
+        g.put(count,n)
+        return 1
+    def replace(src,dst,flags):
+        assert flags==9
+        files[name(dst)]=files.pop(name(src))
+        return 1
+    def register(iat,addr,n,callback):
+        if iat: g.put(iat,addr)
+        def api(cpu,addr_,size,user):
+            sp=cpu.reg_read(UC_X86_REG_ESP)
+            result=callback(*(g.word(sp+4+4*i) for i in range(n)))
+            cpu.reg_write(UC_X86_REG_EAX,result)
+            cpu.reg_write(UC_X86_REG_EIP,g.word(sp))
+            cpu.reg_write(UC_X86_REG_ESP,sp+4+4*n)
+        g.cpu.hook_add(UC_HOOK_CODE,api,begin=addr,end=addr)
+    base=g.model+0x9000
+    for i,(iat,n,func) in enumerate((
+            (0,3,replace),(0x7e21d0,7,create),(0x7e21c0,0,lambda:2),
+            (0x7e2308,5,read),(0x7e2228,5,write),(0x7e21f4,1,lambda h:1),
+            (0x7e20a8,1,lambda h:1),(0x7e211c,1,lambda p:1),
+            (0x7e228c,2,lambda mod,sym:base),(0x7e2120,2,lambda p,b:1))):
+        register(iat,base+16*i,n,func)
 
 def test_pad_options(path):
     from build_input_test import MENU_DATA_OFFSET
     g=Game(path)
     ui=0x1c00458
     base=g.arena+MENU_DATA_OFFSET+ARMORY_OFFSET+0x207400
+    sticks=br'players2\mw3ss_profiles\sticks.cfg'
+    files={sticks:bytes([10,3])}
+    mock_local_files(g,files)
     hook=g.model+0x4000
     g.put(base,hook)
     prefs=15
@@ -754,30 +929,37 @@ def test_pad_options(path):
         def labels():
             return [z(g.word(row+0xe4)) for row in rows()]
         device(0,0)
-        assert labels()==['Vibración     Sí']
+        assert labels()==['Vibration     Yes','P1 sensitivity   < 10 / 10 >','P2 sensitivity   < 3 / 10 >']
         device(5,3|4|8|16)
-        assert len(rows())==2 and labels()[1]=='Barra de luz     Sí'
+        assert len(rows())==4 and labels()[3]=='Light bar     Yes'
         device(8,63)
-        assert len(rows())==2
+        assert len(rows())==4
         device(7,512|63|64)
-        assert len(rows())==6 and not any('Bluetooth' in s for s in labels())
+        assert len(rows())==8 and not any('Bluetooth' in s for s in labels())
         device(8,512|63|1024)
-        assert len(rows())==8 and labels()[3]=='Respuesta háptica     Sí'
-        assert g.word(ui+0xa38)==135
-        for i,row in enumerate(rows()):
+        assert len(rows())==10 and labels()[5]=='Haptic feedback     Yes'
+        assert g.word(ui+0xa38)==137
+        for k,row in enumerate(rows()):
+            i=[0,8,9,1,2,3,4,5,6,7][k]
             cb=g.word(ui+0x38+4*(127+i))
             trigger=g.word(row+0x100)
             text=z(g.word(g.word(g.word(trigger+4))))
             assert z(g.word(cb+4))==z(g.word(row)) and '"'+z(g.word(cb+4))+'"' in text
-            assert abs(struct.unpack('<f',g.cpu.mem_read(row+8,4))[0]-153.334-i*20)<.001
+            assert abs(struct.unpack('<f',g.cpu.mem_read(row+8,4))[0]-153.334-k*20)<.001
             old=prefs
             g.call(prepare,ui,cb)
+            if i>=8:
+                assert files[sticks]==bytes([1,3] if i==8 else [10,4])
+                assert prefs==old
+                for _ in range(9): g.call(prepare,ui,cb)
+                assert files[sticks]==bytes([10,3])
+                continue
             assert prefs==old^(1<<i)
-            assert labels()[i].endswith('No' if old&(1<<i) else 'Sí')
+            assert labels()[k].endswith('No' if old&(1<<i) else 'Yes')
             g.call(prepare,ui,cb)
             assert prefs==old
         device(0,0)
-        assert len(rows())==1
+        assert len(rows())==3
         g.call(prepare,ui,g.word(ui+0x38+4*129))
         assert prefs==15
     print("PASS: native Controls and pause, all toggles, hardware filtering and hot-unplug")
@@ -788,6 +970,7 @@ def test_native_pad_bridge(path):
     hook=g.source+0x1910
     state=g.arena+MENU_DATA_OFFSET+ARMORY_OFFSET+0x207400
     ps,ent=0x138ce0c,0x1197d48
+    stick=0
     for address,value in ((state,hook),(0x9310f0,2),(0x1e02b0c,4),(ent+0x10c,ps),
                           (ps+0x104,1),(ent+0x150,100),(ps+0x330,25),(ps+0x3cc,25),(ps+0x3d0,16)):
         g.put(address,value)
@@ -802,7 +985,7 @@ def test_native_pad_bridge(path):
             for i in range(2):
                 if mask & (1<<i):
                     cpu.mem_write(ptr+i*116,struct.pack('<IHBBhhhhIIII',3,0x40 if i else 0,0,0,
-                        0,32767 if i else 0,0,0,41+i,8 if i else (5 if mask==1 else 1),0x054c,0x0df2 if i else (0x09cc if mask==1 else 2)))
+                        0,32767 if i else 0,stick,stick,41+i,8 if i else (5 if mask==1 else 1),0x054c,0x0df2 if i else (0x09cc if mask==1 else 2)))
         else:
             assert op==2 and port==(0 if mask==1 else 1)
             writes.append(struct.unpack('<IIII',cpu.mem_read(ptr,16)))
@@ -851,6 +1034,27 @@ def test_native_pad_bridge(path):
     frame(228,0x80000002)
     assert writes[-1]==(41,0,0,0)
     print("PASS: solo DS4v2 with inactive guest slot, rumble, lightbar health and pause")
+    sensitivity=g.arena+MENU_DATA_OFFSET+ARMORY_OFFSET+0x216000
+    stick=24000
+    def sweep(seat,flags,start):
+        for j,(first,second) in enumerate(((5,5),(1,10),(10,1),(0,0))):
+            g.put(sensitivity,first)
+            g.put(sensitivity+4,second)
+            g.cpu.mem_write(g.view,bytes(32))
+            frame(start+j*16,flags)
+            angles=struct.unpack('<2f',g.cpu.mem_read(g.view,8))
+            if j==0:
+                normal=angles
+                assert all(abs(v)>.01 for v in normal),angles
+            scale={0:1.,1:.40,5:1.,10:1.75}[(first,second)[seat]]
+            assert all(abs(v-baseline*scale)<.0001 for v,baseline in zip(angles,normal)),(seat,j,angles,normal)
+    sweep(0,0x80000000,244)
+    mask=3
+    ps,ent=0x138ce0c,0x1197d48
+    g.put(0x9310f0,2)
+    g.put(0x1e02b0c,4)
+    sweep(1,0,324)
+    print("PASS: separate J1/J2 stick sensitivity at levels 1, 5, 10 and default on both axes")
 
 def test_guest_cycle(path):
     from build_input_test import MENU_DATA_OFFSET
@@ -1981,6 +2185,29 @@ def test_guest_shop(path):
         timer = g.call(g.target(0x613b83), 0x1c00ed8, reply)
         assert timer and g.call(0x40b270, timer) == 1000*seq
     print("PASS: private guest notification timers and noninteractive display events")
+    # The last stat fragment can trail the command. Replay once, including
+    # for a guest without a writable progression record.
+    g.put(scope,0)
+    g.put(0x1e0693d,0x3f)
+    g.put(0x1bf9574,9000)
+    deliver(9,b"openmenu 13")
+    g.cpu.mem_write(0x1e04540+2288,b"challenge\0")
+    g.put(0x1e0693d,0x7f)
+    for now in (9140,9300):
+        g.put(0x1bf9574,now)
+        g.call(poll,0,123)
+    g.put(scope,2)
+    g.cpu.mem_write(reply,b"surHUD_ch_animate\0")
+    timer=g.call(g.target(0x613b83),0x1c00ed8,reply)
+    assert g.call(0x40b270,timer)==9140
+    g.put(scope,0)
+    g.put(0x1e0693d,0x3f)
+    deliver(10,b"openmenu 13")
+    g.put(0x1bf9574,10400)
+    g.put(0x1e0693d,0x7f)
+    g.call(poll,0,123)
+    assert g.call(0x40b270,timer)==9140
+    print("PASS: late J2 HUD fragments replay once, stale events expire")
     print("PASS: owner-only armory in both views, host gameplay catcher, native pause fallback")
     print("PASS: guest shop request, visible UI slot, guest controls, private reply and release")
 
@@ -2134,6 +2361,70 @@ def mock_prompt_materials(g,base):
     return cache
 
 
+def test_compass_and_identity(path):
+    from build_input_test import MENU_DATA_OFFSET, RENDER_PROBE_DATA_OFFSET
+    g=Game(path)
+    base=g.arena+MENU_DATA_OFFSET
+    render=g.arena+RENDER_PROBE_DATA_OFFSET
+    pad=render+560
+    personal=base+ARMORY_OFFSET+0x216000
+    cache=mock_prompt_materials(g,base)
+    icon=cache+12+160*(156+4)
+    arc=g.model
+    g.put(icon+148,g.model+0x900)
+    g.put(arc,arc+64)
+    g.cpu.mem_write(arc+64,b'hud_weaponbar_circle\0')
+    for a,v in ((0x9310f0,2),(0x1e02b0c,4),(g.arena+0x8190,6),
+                (pad+16,1),(pad+188,1),(pad+116,1),(pad+184,1),
+                (0xa86ac8,g.model),(0xa7610c,g.model)):
+        g.put(a,v)
+    # Mimic the PC stance notification that remains fully opaque while held.
+    g.cpu.mem_write(0x4a2860,b'\xd9\xe8\xc3')
+    pics=[]
+    def draw(cpu,addr,size,user):
+        sp=cpu.reg_read(UC_X86_REG_ESP)
+        tint=g.word(sp+36)
+        alpha=struct.unpack('<f',cpu.mem_read(tint+12,4))[0] if tint else None
+        pics.append((g.word(sp+40),*struct.unpack('<4f',cpu.mem_read(sp+4,16)),alpha))
+        cpu.reg_write(UC_X86_REG_EIP,g.word(sp))
+        cpu.reg_write(UC_X86_REG_ESP,sp+4)
+    g.cpu.hook_add(UC_HOOK_CODE,draw,begin=0x4343a0,end=0x4343a0)
+    def paint(seat,time,pose):
+        pics.clear()
+        g.put(render+176,seat)
+        g.put(0x984b78,time)
+        g.put(0x984b94,pose)
+        args=struct.unpack('<8I',struct.pack('<8f',100,200,88,56,0,0,1,1))
+        g.call(g.target(0x423b7a),*args,0,arc)
+        assert pics[0]==(arc,100,200,88,56,None)
+        return pics[1:]
+    full=[(icon,126,226,36,36,1.)]
+    assert paint(1,7000,0)==[] and paint(2,7000,0)==full
+    for i,pose in enumerate((2,1,0)):
+        t=7200+3000*i
+        assert paint(2,t,pose)==[]
+        assert paint(2,t+1925,pose)==[(icon,126,226,36,36,.5)]
+        assert paint(2,t+2100,pose)==full
+    g.put(pad+116,0)
+    assert paint(2,17000,0)==[]
+    print("PASS: compass center, pose transitions, crossfade, keyboard and controller removal")
+    g.put(0x1e06e80,g.model)
+    g.put(g.model+12,g.model+64)
+    g.cpu.mem_write(0x4fc8e0,b'\x31\xc0\xc3')
+    g.cpu.mem_write(personal+16,b'NOVA\0')
+    for level,online,count,seat,expected in (
+        (b'so_survival_mp_paris',0,2,1,personal+16),
+        (b'so_survival_mp_paris',0,2,0,0),
+        (b'so_survival_mp_paris',0,1,1,0),
+        (b'so_survival_mp_paris',1,2,1,0),
+        (b'sp_ny_manhattan',0,2,1,0)):
+        g.put(0x9310f0,count)
+        g.put(0xa98aac,online)
+        g.cpu.mem_write(g.model+64,level+b'\0')
+        assert g.call(g.target(0x55f8a9),seat)==expected
+    print("PASS: local J2 alias limited to two-player Special Ops, preserves campaign and J1")
+
+
 def test_prompt_geometry(path):
     """Capture draw calls with a fixed font advance and fake GPU handles."""
     import re
@@ -2174,13 +2465,15 @@ def test_prompt_geometry(path):
     for token,idx in ((b'^2[A]^7',0),(b'[LS LEFT]',18),(b'[RS RIGHT]',23),(b'[D-PAD UP]',12)):
         paint(token)
         assert pics==[(idx,100,178,24,24)],pics
+    paint(b'Back ^2ESC')
+    assert pics[0][0]==1 and pics[0][1]+pics[0][3]==180 and strings==[b'Back ']
     paint(b'Volver ^2ESC')
     assert pics[0][0]==1 and pics[0][1]+pics[0][3]==200 and strings==[b'Volver ']
     paint(b'Pulsa [A] o [X]')
     assert [p[0] for p in pics]==[0,2] and pics[1][1]-pics[0][1]-pics[0][3]==30
     g.put(pad+116,0)
-    paint(b'Volver ^2ESC')
-    assert not pics and strings==[b'Volver ^2ESC']
+    paint(b'Back ^2ESC')
+    assert not pics and strings==[b'Back ^2ESC']
     print("PASS: aligned binding column, baseline, two inline icons, right anchor and PC fallback")
     import json
     from pathlib import Path
@@ -2197,7 +2490,7 @@ def test_prompt_geometry(path):
     for i,token in enumerate('CROSS CIRCLE SQUARE TRIANGLE CREATE OPTIONS L1 R1 L2 R2 L3 R3'.split()):
         paint(('['+token+']').encode())
         assert pics[0][0]==(50+i-4 if i in (4,5) else i+24)
-    paint(b'Volver ^2ESC')
+    paint(b'Back ^2ESC')
     assert pics[0][0]==25
     paint(b'Pulsa ^2F5 para preparar')
     assert pics[0][0]==36 and pics[0][3]==30
@@ -2325,7 +2618,7 @@ def test_prompt_routing(path,data):
                 if not ps:assert addr==original
             else:
                 text=bytes(g.cpu.mem_read(addr,12)).split(b"\0")[0]
-                keys=(b"TAB",b"RETROCESO",b"F2",b"F3") if second else (b"INTRO",b"ESC",b"[X]",b"[Y]",b"G")
+                keys=(b"TAB",b"BACKSPACE",b"F2",b"F3") if second else (b"ENTER",b"ESC",b"[X]",b"[Y]",b"G")
                 assert text==keys[button],(i,text)
     # Start from a neutral frame regardless of the last live input device.
     g.put(state+32*28+20,0xffffffff)  # force rebinding cached labels for the tested image
@@ -2564,6 +2857,7 @@ if __name__ == "__main__":
     test_native_pad_bridge(args.executable)
     test_desktop_owner(args.executable)
     test_prompt_geometry(args.executable)
+    test_compass_and_identity(args.executable)
     test_split_labels(args.executable)
     test_use_reload(args.executable)
     test_keypad_and_arrows(args.executable)

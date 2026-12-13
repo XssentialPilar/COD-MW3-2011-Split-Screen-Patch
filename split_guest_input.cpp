@@ -643,7 +643,8 @@ void cycleHost(Command& command) {
 void applyPadToCommand(Command* command, float* viewAngles, const float* deltaAngles,
                        const PadState& pad, U32 elapsed, const U32* serverWeapons,
                        U32& prevButtons, U32& stance, U32& stanceHoldMs,
-                       U32& targetWeapon, U32& switchHoldMs, bool mergeWithExisting, U32 wheel=0) {
+                       U32& targetWeapon, U32& switchHoldMs, bool mergeWithExisting, U32 wheel=0,
+                       float sensitivity=1.f) {
     const signed char fwd = static_cast<signed char>(axisLinear(pad.leftY, 7849));
     const signed char rgt = static_cast<signed char>(axisLinear(pad.leftX, 7849));
     if (!mergeWithExisting || fwd != 0) command->forward = fwd;
@@ -747,7 +748,7 @@ void applyPadToCommand(Command* command, float* viewAngles, const float* deltaAn
     prevButtons = pad.buttons;
 
     const float dt = static_cast<float>(elapsed < 50u ? elapsed : 50u) * 0.001f;
-    const float adsMul = aiming ? 0.55f : 1.0f;
+    const float adsMul = (aiming ? 0.55f : 1.0f)*sensitivity;
     const float turn = lookCurve(pad.rightX, 7800);
     const float tilt = lookCurve(pad.rightY, 7800);
     if (turn != 0.0f) {
@@ -1028,9 +1029,13 @@ void handleP1Gamepad(Command* command, float* viewAngles, const float* deltaAngl
     }
 
     if (command && viewAngles && deltaAngles) {
+        float sensitivity=1.f;
+#if MENU_DATA_ADDRESS
+        sensitivity=local_menu::lookScale(0);
+#endif
         applyPadToCommand(command, viewAngles, deltaAngles, pad, elapsed, serverWeapons,
                           input->p1PrevButtons, input->p1Stance, input->p1StanceHoldMs,
-                          input->p1TargetWeapon, input->p1SwitchHoldMs, true);
+                          input->p1TargetWeapon, input->p1SwitchHoldMs, true,0,sensitivity);
     }
 }
 
@@ -1157,6 +1162,11 @@ U32 handleMenuGamepad(GuestInput* input, U32 p2AdmittedPad, U32 flags) {
         *reinterpret_cast<U32*>(HOST_PAD_ACTIVE)=navSlot;
 #endif
     input->menuGesture=(haveP1 ? menuGesture(activeP1)|(navSlot<<16) : 0) | (waitingActivity<<24);
+#if MENU_DATA_ADDRESS
+    local_menu::personal().editingButtons=guestMenu && focused && uiActive ? activeGuest.buttons : 0;
+    local_menu::personal().menuButtons=focused && uiActive ?
+        (guestMenu ? activeGuest.buttons : haveP1 ? activeP1.buttons : 0) : 0;
+#endif
     if (guestMenu && focused && uiActive) {
         input->guestStartDown = (activeGuest.buttons & 0x0010u) ? reservedP2 : 0;
         const bool localGuest = (flags & 64u) != 0;
@@ -1324,6 +1334,14 @@ U32 build_guest_input(Command* command, float* viewAngles, const float* deltaAng
             if ((flags&2u) && !local_menu::owner()) feedback::stop();
             return handleMenuGamepad(input, admittedPad, flags & 0x0FFFFFFFu);
         }
+#if MENU_DATA_ADDRESS
+        if (input && feedback::read(CAMPAIGN_PLAYING) && !feedback::read(CAMPAIGN_STATE+8)) {
+            clearGuestKeys(*input);
+            resetPadGestures(input->prevButtons,input->stanceHoldMs,
+                             input->targetWeapon,input->switchHoldMs);
+            input->guestStartDown=0;
+        }
+#endif
         handleP1Gamepad(command, viewAngles, deltaAngles, input, admittedPad, elapsed, flags, serverWeapons);
 #if MENU_DATA_ADDRESS
         if (input) feedback::sample(*input,0,input->hostCommandOwner,
@@ -1402,8 +1420,12 @@ U32 build_guest_input(Command* command, float* viewAngles, const float* deltaAng
         command->forward = command->right = 0;
         return 0;
     }
+    float sensitivity=1.f;
+#if MENU_DATA_ADDRESS
+    if (input->source==1u) sensitivity=local_menu::lookScale(1);
+#endif
     applyPadToCommand(command, viewAngles, deltaAngles, pad, elapsed, serverWeapons,
                       input->prevButtons, input->stance, input->stanceHoldMs,
-                      input->targetWeapon, input->switchHoldMs, false);
+                      input->targetWeapon, input->switchHoldMs, false,0,sensitivity);
     return 0u;
 }

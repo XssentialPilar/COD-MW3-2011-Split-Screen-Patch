@@ -21,8 +21,8 @@ struct State {
 // confirm glyph can follow the native focus without rebuilding a menu.
 void display(const Group& g,pad_icons::Family family) {
     const bool pad=family!=pad_icons::pc;
-    constexpr const char* host[]={"INTRO","ESC","[X]","[Y]","G"};
-    constexpr const char* guest[]={"TAB","RETROCESO","F2","F3"};
+    constexpr const char* host[]={"ENTER","ESC","[X]","[Y]","G"};
+    constexpr const char* guest[]={"TAB","BACKSPACE","F2","F3"};
     auto* label=g.parts[g.strips];
     auto* tile=g.parts[0];
     auto* material=pad ? pad_icons::material(pad_icons::tile(family,g.key)) : nullptr;

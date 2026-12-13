@@ -64,6 +64,7 @@ struct Storage {
     FirstPersonFrame firstPerson[2];
     AimTrack aim[2];
     Word drawAim[2];
+    Word guestStance;
 };
 static_assert(sizeof(Cg) == cgBytes && sizeof(Hand) == 0x14);
 static_assert(__builtin_offsetof(Storage, ownerThread) == 0x388D4);
@@ -74,7 +75,7 @@ static_assert(__builtin_offsetof(Storage, blur) == 0x38C98);
 static_assert(__builtin_offsetof(Storage, shake) == 0x38CD0);
 static_assert(__builtin_offsetof(Storage, clock) == 0x38DFC);
 static_assert(__builtin_offsetof(Storage, firstPerson) == 0x38E1C);
-static_assert(sizeof(AimTrack)==24 && sizeof(Storage) == 0x38EE4);
+static_assert(sizeof(AimTrack)==24 && sizeof(Storage) == 0x38EE8);
 static_assert(firstSnapshot + 2 * psBytes == 0x984B6C);
 static_assert(predicted + psBytes == 0x98F8DC);
 
@@ -123,6 +124,7 @@ void releaseGuest() {
     clearWords(&s.blur[1], sizeof(Blur));
     clearWords(&s.shake[1], sizeof(Shake));
     s.mixOwner = 0;
+    s.guestStance=0;
     s.ready = 0;
     s.initialized = 0;
     clearWords(&s.guest, sizeof(s.guest));
@@ -409,11 +411,19 @@ Word enterGuest() {
     // fade-out on idle controllers. Native events still supply all values.
     if (now && g.at(0x9945A4) && g.at(predicted+4)<6 &&
         !(g.at(predicted+0x10)&0x4000)) {
+        // The PC stance key handler is only driven for the host. Dispatch
+        // the actual committed stance (also covers forced transitions).
+        const Word stance=(g.at(predicted+0xc)&3)+1;
+        const auto show=reinterpret_cast<void (*)(Word,Word)>(0x49E350);
+        const bool change=s.guestStance && s.guestStance!=stance;
+        if (change || (!s.guestStance && stance!=1)) show(1,3);
+        if (change || !s.guestStance) show(1,2);
+        s.guestStance=stance;
         const Word last=g.at(0x9950C8);
         const auto* fade=*reinterpret_cast<const float* const*>(0xA86ABC);
         if (!last || (fade && fade[3]>0 && now>last && now-last>=fade[3]*500.f))
-            reinterpret_cast<void (*)(Word,Word)>(0x49E350)(1,1);
-    }
+            show(1,1);
+    } else s.guestStance=0;
     return 1;
 }
 
@@ -471,6 +481,11 @@ extern "C" __attribute__((section(".entry"))) Word split_player_context(
             return nativeCallback(op, source);
         case 18: return publishLocalSeat(source);
         case 21: return bindEffectMix();
+        case 26: {
+            auto& s=storage();
+            auto& cg=s.ownerThread==threadId() ? s.guest : host();
+            return cg.at(predicted+0xc)&3;
+        }
         case 20: {
             Cg& guest = storage().guest;
             if (!storage().ready || !guest.at(refdef + 8)) return 0;

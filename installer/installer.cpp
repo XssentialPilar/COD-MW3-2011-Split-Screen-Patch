@@ -157,7 +157,7 @@ static bool write_all_file(const wchar_t* path, const uint8_t* data, DWORD size)
 }
 
 static bool links_to(const wchar_t* path, const wchar_t* target);
-static const wchar_t alt_link_suffix[] = L" (1.0.0).lnk";
+static const wchar_t alt_link_suffix[] = L" (1.1.0).lnk";
 
 // ============================================================================
 // Shortcut Creation via COM IShellLinkW (XP - Windows 11)
@@ -343,8 +343,8 @@ static bool register_uninstaller(const wchar_t* target_dir, const wchar_t* unins
     wstr_cat(cmd, MAX_PATH * 3, target_dir);
     wstr_cat(cmd, MAX_PATH * 3, L"\"");
 
-    set_sz(L"DisplayName", L"MW3 Native Split Screen 1.0.0");
-    set_sz(L"DisplayVersion", L"1.0.0");
+    set_sz(L"DisplayName", L"MW3 Native Split Screen 1.1.0");
+    set_sz(L"DisplayVersion", L"1.1.0");
     set_sz(L"Publisher", L"MW3 Native Split Screen Project");
     set_sz(L"InstallLocation", target_dir);
     set_sz(L"UninstallString", cmd);
@@ -903,7 +903,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 extern "C" void __stdcall WinMainCRTStartup() {
     mw3_memset(&g_app, 0, sizeof(g_app));
     g_app.hInst = GetModuleHandleW(nullptr);
-    g_app.lang_idx = detect_default_lang(GetUserDefaultUILanguage());
+    g_app.lang_idx = detect_default_lang(0x0409);
     g_app.opt_add_assets = true;
     g_app.opt_sc_game = true;
     g_app.opt_sc_desktop = true;

@@ -1124,6 +1124,10 @@
     jz .Lnative_setmodel
 
     # Validate the current map's model table before reusing its cached index.
+#if MENU_DATA_ADDRESS
+    cmp dword ptr [SPLIT_PERSONAL+8],1
+    je .Lnative_setmodel
+#endif
     mov eax, dword ptr [GUEST_BODY_INDEX]
     test eax, eax
     jz .Lnative_setmodel
@@ -1390,6 +1394,26 @@
     mov byte ptr [edi + eax + 0x8c], 64
 .Lprimary_test_finished:
     ret
+#endif
+#if MENU_DATA_ADDRESS
+    # The first campaign body has no previous DObj. At 5BBEDA the native
+    # builder skips the copy in that case but still consumes all six words.
+    # Seed its local mask. A real prior DObj still supplies the normal mask.
+    .org 0x1550, 0xcc
+    cmp dword ptr [CAMPAIGN_PLAYING],1
+    jne 1f
+    mov eax,[esp+4]
+    cmp eax,0x1197ad8
+    je 2f
+    cmp eax,0x1197d48
+    jne 1f
+2:  push edi
+    lea edi,[esp+0x5c]  # caller esp+0x50, argument, return address, saved edi
+    xor eax,eax
+    mov ecx,6
+    rep stosd
+    pop edi
+1:  jmp .Lorigin + (0x42cc20 - PROBE_BASE)
 #endif
     # Both client getters are ordinary C return-value functions. Preserve
     # the incoming flags and choose a private layout only on its owner thread.
@@ -2203,6 +2227,10 @@
 #if MENU_DATA_ADDRESS
     mov edi, CAMPAIGN_PLAYING
     mov ecx, 27
+    cmp dword ptr [edi],1
+    jne 1f
+    mov cl,8                 # checkpoint restart, keep owned names only
+1:
     xor eax,eax
     rep stosd
 #endif
@@ -2284,7 +2312,7 @@
     # or any other user of the native controller name lookup.
     .org 0x2648,0xcc
     cmp dword ptr [CAMPAIGN_PLAYING],1
-    jne 1f
+    jne .Lguest_player_name
     mov eax,[esp+4]
     cmp eax,1
     ja 1f
@@ -2329,6 +2357,28 @@
 .Lstory_shot: .asciz "screenshotJPEG savegame coop/%s"
     .org 0x27f0,0xcc
     jmp .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    .org 0x2800,0xcc
+.Lguest_player_name:
+    cmp dword ptr [esp+4],1
+    jne 1f
+    cmp byte ptr [GUEST_ALIAS],0
+    je 1f
+    call .Llocal_specops_split
+    test eax,eax
+    jz 1f
+    mov eax,GUEST_ALIAS
+    ret
+1:  jmp .Lorigin + (0x4fc8e0 - PROBE_BASE)
 #endif
+    .org 0x2840,0xcc
+    # Finish ScrPlace_Setup after all native safe areas are available.
+    add esp,0x1c
+    pushad
+    push 4
+    mov eax,AUDIO_HUD_ADDRESS
+    call eax
+    add esp,4
+    popad
+    ret
 #endif
 #endif

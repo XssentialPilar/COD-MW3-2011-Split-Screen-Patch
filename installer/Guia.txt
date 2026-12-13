@@ -1,66 +1,75 @@
-MW3 Native Split Screen 1.0.0
-Edición estable de Operaciones especiales · Special Ops
+MW3 NATIVE SPLIT SCREEN 1.1.0
+Local co-op for Call of Duty Modern Warfare 3 (2011) on Windows
 
-INSTALACIÓN Y ACTUALIZACIÓN
+GET STARTED
+Close MW3 and run MW3_Native_SplitScreen_Setup.exe. Select the game folder
+containing iw5sp.exe, main and zone. Keep mw3_splitscreen_backup intact.
+The installer checks the original file, installs the mod offline and
+verifies the result. An upgrade keeps profiles and an existing pads.ini.
 
-1. Cierra MW3. Ejecuta el instalador y elige la carpeta del juego que
-   contiene iw5sp.exe, main y zone. No necesitas descargar módulos aparte.
-2. Deja activados los accesos directos y el desinstalador si los deseas.
-   Se comprueba el original antes de aplicar el parche. La copia se guarda
-   en mw3_splitscreen_backup\iw5sp.exe. Consérvala para restaurar el juego.
-3. Abre el menú del juego, elige Operaciones especiales y entra en
-   Pantalla dividida. También puedes usar el acceso directo a Resistance.
+Open Special Ops > Split Screen with the device for Player 1. Join with
+Tab, A or Cross on the second device. Confirm to choose a mode, content
+and map. The direct Resistance shortcut skips sign-in. Use the main menu
+to select a profile. Chaos and downloadable maps require the corresponding
+game content. Online play and iw5mp.exe are outside this patch.
 
-La instalación requiere una copia compatible de Modern Warfare 3 (2011)
-para PC. El parche se aplica a la edición x86 de iw5sp.exe cuyo SHA-256 es
-91948eeeab3338f8855f8d03d26f9f0e934cbcd7f21d26b80211ed4c7d650397
-Las actualizaciones necesitan el respaldo de ese mismo original. El juego,
-los mapas, idiomas, DLC y controladores del sistema se mantienen aparte.
-No se modifica iw5mp.exe. Las funciones de audio avanzadas dependen de
-Windows, del modelo de mando y de la conexión. Consulta Mandos.md.
+PLAYER 2
+On the sign-in screen, press F2, X (Xbox) or Square (PlayStation) with
+Player 2. Choose Change profile to cycle through local profiles and Guest 2.
+Create additional profiles from the host profile menu. Guest 2 is temporary.
+Open Name and soldier to choose Delta Alpha or Delta Bravo and enter up to
+15 characters. Type letters, digits or spaces, or choose a character with
+D-pad Left/Right. Add it with X or Square. Delete with Y, Triangle or
+Backspace. Choose Accept, then confirm the first row on the profile panel.
+A blank alias uses the profile name. Soldier choices require compatible
+models on the map. Campaign uses the mission character instead.
 
-DOS JUGADORES
+Back up the entire players2 folder before moving or reinstalling the game.
+The mw3ss_profiles folder holds local progress (.j2), identity choices
+(.j2ui) and sensitivity (sticks.cfg). The mod saves changed P2 progress
+about every five seconds and on pause. Quit normally. If storage is not
+available, play may be temporary. Never share these files or pads.log.
 
-El dispositivo que abre Pantalla dividida controla a J1. J2 se une con
-Tab, A en Xbox o cruz en PlayStation. Confirma para seleccionar el modo
-y el mapa. Si J1 usa un mando, J2 puede jugar con el teclado y el ratón.
-Sin mandos, J1 conserva el teclado y el ratón y J2 usa estas teclas.
+CHOOSE YOUR CONTROLS
+Two pads      Start with one controller and join with another.
+PC + pad      Start with the keyboard and mouse. P2 uses a controller.
+Pad + PC      Open Split Screen with the first pad. Press Tab on the PC.
+One keyboard  Start with PC controls. Press Tab for a shared keyboard.
 
-  Tab / Retroceso          Unirse o confirmar / salir del registro
-  F2 / F3                  Perfil de J2 / almacenamiento si está disponible
-  Num 8, 2, 4, 6           Movimiento
-  Flechas                  Cámara
-  Num 0, 1, 7              Saltar, agacharse, correr
-  Num . / Num +            Disparar / apuntar
-  Num - / Num 5            Cambiar de arma / interactuar
-  Num 9, 3, *              Cuerpo a cuerpo, granada, táctica
-  Num /                    Prepararse entre oleadas
-  Intro numérico           Pausa de J2
-  Flechas, Num 5 y Num 0   Navegar, aceptar y volver en el arsenal
+Shared keyboard controls for Player 2
+  Move                  Number pad 8 / 2 / 4 / 6
+  Look                  Arrow keys
+  Interact / reload     Number pad 5
+  Jump                  Number pad 0
+  Change stance         Number pad 1
+  Sprint / melee        Number pad 7 / 9
+  Fire / aim            Number pad decimal / plus or Right Ctrl / Shift
+  Switch                Number pad minus
+  Equipment             Number pad 3 / multiply
+  Ready                 Number pad divide
+  Pause                 Number pad Enter
+  Shop                  Arrow keys, number pad 5 to select, 0 to return
 
-J2 puede elegir un perfil para conservar su progreso. El invitado es
-temporal. La pausa muestra los datos de quien la abrió. La actualización
-respeta players2, los perfiles de ambos jugadores y los ajustes de pads.ini.
+In Survival use D-pad Up or the PC ready binding (normally F5). Each player
+can use a shop in their own view. Pause with Start, Options or Esc. The
+shared pause screen follows the player who opened it. Under Options >
+Controls choose P1 sensitivity and P2 sensitivity separately (1-10, default
+5). Vibration is a shared switch with separate effects on each controller.
 
-ARCHIVOS INCLUIDOS
+INCLUDED
+Two local clients, cameras, HUD, controls, spatial sound, local profiles,
+MW3Pads with Opus, SDL3, settings, notices and 235 HD controller icons.
+Runtime prompts are embedded. Leave Prompts-HD.zip packed. See Mandos.md
+in this folder for controller features and experimental Bluetooth support.
 
-El ejecutable integra los menús, las vistas, el HUD, los perfiles, el audio
-espacial y los gráficos de los controles. En mw3-pads se instalan MW3Pads
-con Opus integrado, SDL3, la configuración, las licencias y la documentación.
-Prompts-HD.zip reúne 99 diseños Xbox y 136 PlayStation, incluidos los que
-no tienen una acción asignada. No hace falta descomprimirlo para jugar.
+CAMPAIGN PREVIEW
+Campaign > Split Screen currently opens Black Tuesday only. It is a work in
+progress. Models, scripted events, cinematics and checkpoints need further
+playtesting. Resistance is the primary tested Survival map.
 
-La versión estable se centra en Special Ops. La prueba de campaña local
-se limita a Martes Negro y puede mostrar modelos incompletos. No se ha
-validado cada misión, cada mapa ni cada modelo de mando. La vía Bluetooth
-avanzada del DualSense y Edge sigue pendiente de comprobación física.
-
-RESTAURACIÓN
-
-Cierra MW3. Ejecuta MW3_SplitScreen_Uninstall.exe en la carpeta del juego
-o usa la entrada de Windows. También puedes ejecutar el instalador original
-con /UNINSTALL /D="ruta del juego". Se verifica la copia antes de restaurar.
-Se conservan los guardados y pads.ini. Si ejecutas el desinstalador desde
-el juego, Windows puede dejar ese archivo en la carpeta hasta que termine.
-Si falta el original compatible, el asistente se detiene. Conserva tu
-respaldo y comprueba los archivos de tu copia del juego antes de reintentar.
+RESTORE
+Close MW3. Run MW3_SplitScreen_Uninstall.exe in the game folder, use the
+Windows uninstall entry or run setup with /UNINSTALL /D="path to MW3".
+A verified original backup is required. Profiles and settings are retained.
+If setup reports an unsupported file, verify your original game installation
+before retrying. Do not replace the backup with a patched executable.

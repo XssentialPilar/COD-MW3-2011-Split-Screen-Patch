@@ -1,176 +1,113 @@
-# MW3 Native Split Screen 1.0.0
+# MW3 Native Split Screen · 1.1.0
 
-**Stable release for Special Ops** · [Download the Windows installer](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.0.0/MW3_Native_SplitScreen_Setup.exe) · [Release notes and SHA-256](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/tag/v1.0.0) · [Guía en español](installer/Guia.txt)
+Play *Call of Duty: Modern Warfare 3* (2011) with a second player on one Windows PC. Both players share a match, with separate cameras, controls, HUDs and Survival balances.
 
-Play *Call of Duty: Modern Warfare 3* (2011) Special Ops with two local players on one PC. Each player has an independent camera, controls, HUD, Survival balance and progression. You can play with two controllers, a controller and a mouse, or one shared keyboard with a number pad.
+**[Download the Windows installer](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.1.0/MW3_Native_SplitScreen_Setup.exe)** · [Offline ZIP](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.1.0/MW3_Native_SplitScreen_1.1.0.zip) · [SHA-256 checksums](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.1.0/SHA256SUMS.txt) · [Release notes](docs/releases/v1.1.0.md)
 
-## Install or update
+![Player 1 sees the teammate by the café while Player 2 looks across the Resistance courtyard](docs/images/resistance-team-graded.png)
 
-1. Close MW3. Run **MW3_Native_SplitScreen_Setup.exe** and select the game folder containing `iw5sp.exe`, `main` and `zone`. The installer includes the complete mod and works offline. You need your own [compatible PC game installation](#verified-reference-binaries).
-2. Keep the backup in `mw3_splitscreen_backup`. The installer verifies the original, applies a compressed patch and checks the resulting files. Updates from v0.2.1 and the previous local build use the original backup. Existing saves, profiles and `mw3-pads/pads.ini` are preserved.
-3. Open **Special Ops → Split Screen** with the device you want Player 1 to use. Player 2 joins with **Tab**, **A** or **Cross**. Confirm and choose the mode and map. The second shortcut launches Resistance directly.
+*Survival on Resistance. Player 1 is on top. Player 2 is below.* [Original 1080p capture](docs/images/resistance-team.png)
 
-**To restore the original**, close the game and run `MW3_SplitScreen_Uninstall.exe` in its folder or use the Windows uninstall entry. If you installed without the uninstaller, use the [command line](#installer-commands). The original backup must match the supported SHA-256.
+## Install or upgrade
 
-## What ships in 1.0.0
+1. Close MW3. Back up your `players2` folder and keep the existing `mw3_splitscreen_backup` directory. You need the [supported PC executable](#file-verification) and the original game content.
+2. Run **MW3_Native_SplitScreen_Setup.exe** and select the folder containing `iw5sp.exe`, `main` and `zone`. The ZIP contains the same installer plus English guides and license notices. Choose either download.
+3. Open **Special Ops → Split Screen** with Player 1's device. Join with **Tab**, **A** or **Cross** on the second device. Choose a profile before continuing to the mode and map. The direct Resistance shortcut skips sign-in.
 
-- Full-screen sign-in, mode selection, operation menus and pause. In Survival, each player can use the armory in their own view. The pause screen uses the stats of the player who opened it.
-- Player-specific input prompts, controller feedback, spatial audio, HUD and inventory updates. The [PlayStation module](pads/README.md) includes SDL3 3.4.22 and statically linked Opus 1.6.1. The package includes the license notices and all 235 HD prompt variants in `mw3-pads/Prompts-HD.zip`. Runtime textures are embedded in the patched executable.
-- A standalone x86 setup with 12 languages and optional game-folder and desktop shortcuts. The installer targets the Windows 5.01 subsystem. Advanced controls and audio require a compatible Windows runtime and device. Bluetooth accessory audio requires Windows build 20348 or later.
+You can install over v1.0.0 with a valid original backup. Setup applies the new patch to the verified original and checks the result. It preserves profiles, saves and an existing `mw3-pads/pads.ini`. If setup rejects the executable or backup, verify the original game files before retrying.
 
-**Coverage.** Resistance is the tested Survival scenario. Other maps, Missions and hardware combinations still need wider testing. Campaign split screen is limited to the Black Tuesday prototype and may show incomplete character models. Online play and `iw5mp.exe` are outside this release.
+**To remove the mod**, close MW3 and run `MW3_SplitScreen_Uninstall.exe` from the game folder or use the Windows uninstall entry. Without an installed uninstaller, use the [setup command](#installer-commands). Restoration requires the verified backup.
 
-## Quick Controls (Menus & Survival)
+## What's new in 1.1.0
 
-- **Player 1 (Menus & In-Game):**
-  - **Keyboard & Mouse**, **OR**
-  - **Xbox Controller** (Xbox 360 / Xbox One / Xbox Series X|S via XInput), **OR**
-  - **PlayStation Controller**. The installer includes [device profiles and connection notes](pads/README.md) for PS2 adapters, Sixaxis, DualShock 3 and 4, DualSense and Edge. The bundled x86 module loads from `mw3-pads` beside the game executable.
-  - Full controller navigation is active from boot across all menus and pause screens, alongside analog gameplay with non-linear look curves and ADS sensitivity scaling.
-- **Player 2 (Gamepad, keyboard and mouse, or shared keyboard):**
-  - **Xbox / PlayStation Controller:** Press **`A` / Cross** in the Split Screen join menu or **`START` / Options** in-game.
-  - **Keyboard and mouse with a controller host** — Open Split Screen using the controller, then press **`Tab`** on the keyboard to join as Player 2. Player 2 uses the game's PC bindings, remapped keys, mouse settings and keyboard prompts. Each player keeps a separate view and profile. Moving the mouse does not transfer the host controller to Player 2.
-  - **Shared keyboard** — If Player 1 opens Split Screen with the keyboard or mouse and Player 2 joins with **`Tab`**, Player 2 uses the dedicated keys below, regardless of NumLock.
-    - Move: `Numpad 8 / 2 / 4 / 6` | Look: `Arrow Keys` | Jump: `Numpad 0` | Fire: `Numpad .` / `Right Ctrl` | Aim (ADS): `Numpad +` / `Right Shift` | Crouch / Prone: `Numpad 1` | Switch Weapon: `Numpad -` | Sprint: `Numpad 7` | Melee: `Numpad 9` | Frag / Tactical: `Numpad 3` / `Numpad *`.
-    - Press **Numpad 5** to interact and **Numpad /** to ready up. In a Survival armory, use the **arrow keys** to move, **Numpad 5** to select and **Numpad 0** to go back.
-    - All dedicated Player 2 keys are swallowed in `MainWndProc` during live split-screen gameplay (`0x401D55` / `0x401D8C`) so Player 2 never triggers Player 1 actions.
+### Player 2 can return with a name and a profile
 
-In **Special Ops → Split Screen**, join with the second controller or Tab. Confirm again to open the mode selector. For Survival and Missions, choose disc or downloadable content, then select a map and review the operation. Chaos uses the game's own availability check. The two difficulty selectors are available in Missions.
+| Choose a local profile | Customize Player 2 |
+| --- | --- |
+| ![Player 2 profile selection with separate progress](docs/images/profile.png) | ![Player 2 name and Delta Bravo selection](docs/images/identity.png) |
 
-Each seat uses its own keyboard, Xbox or [PlayStation prompts](assets/playstation/README.md). The host can use the controller that opens Split Screen while Player 2 uses the mouse. Native Sony controllers use Select and Start on PS3, Share and Options on PS4, and Create and Options on PS5. A controller exposed only as a virtual Xbox device uses Xbox prompts.
+- On the sign-in screen, press **F2**, **X** on Xbox or **Square** on PlayStation with Player 2. Cycle through **Change profile**. Additional profiles can be created in the host profile menu. **Guest 2** is temporary.
+- Open **Name and soldier**. Type up to 15 characters or choose a character with D-pad Left and Right. **X / Square** adds it and **Y / Triangle** deletes it. Choose **Accept**, then confirm the first row of the profile panel.
+- The last selection, alias and soldier are remembered for saved local profiles. Special Ops shows the chosen name. An empty alias falls back to the profile name. **Delta Alpha** and **Delta Bravo** depend on the models available on the map. Campaign keeps story names.
+- P2 progress uses a separate file even when both players choose the same profile. Changed progress is saved about every five seconds during play and when entering pause. Exit normally to avoid losing recent progress. If storage is unavailable, the session may be temporary.
 
-On the registration screen, Tab joins or confirms Player 2, Backspace leaves, and F2 and F3 open the guest profile and storage options when available. X and Y open the host options. Enter confirms a selection and Esc goes back. On the base map list and operation screen, G or F1 opens the summary. Friends is unavailable offline.
+### Controller settings and HUD
 
-Survival armories use separate menu stacks in each half. The other player can keep moving or open a shop. Simultaneous input and response routing have been tested in emulation. Concurrent purchases still need live verification. Pause and front-end menus use the whole display.
+**Options → Controls** puts **Vibration**, **P1 sensitivity** and **P2 sensitivity** together. Adjust either player's look speed from **1 to 10**. Level **5** is the default. Vibration has one switch, with effects sent separately to each controller. Hardware-specific settings appear on supported devices.
 
-In a local match, Esc pauses for the player using the PC controls. On a shared keyboard, Player 2 uses Numpad Enter. Controller players use Start or Options on their assigned pad. The pause screen and its submenus read the rank and XP of the player who opened them. Moving the cursor or changing devices keeps that player selected until play resumes.
+| Player 1 changes stance | Player 2 keeps the D-pad |
+| --- | --- |
+| ![Stance icon in the upper player's compass](docs/images/stance.png) | ![Controller D-pad centered in the lower player's compass](docs/images/compass.png) |
 
----
+The stance indicator temporarily takes the D-pad's place as a player crouches, goes prone or stands. The icon fades back independently in each view. The HUD uses uniform scaling and each viewport's safe area. Menu hit tests follow the corrected layout. Alignment tests cover 4:3, 5:4, 16:10, 16:9, 3440 × 1440, 5120 × 1440 and an odd viewport height.
 
-## Implemented Architecture & Fixes (`v1.0.0`)
+Player 2 now has independent timers for challenges, performance, unlocks and shop notifications. Late HUD events can appear when the view becomes ready, while expired events are discarded.
 
-### 1. Memory Relocation & Dual Local Clients (`build_input_test.py`)
-Stock `iw5sp.exe` allocates contiguous single-player structures where Player 2's computed offsets collide with unrelated engine dvars and console command nodes (`cl_noprint`, `cl_anglespeedkey`, `m_vehMouseSteerSensitivity`, `cl_shownet`, `coopNameFontSize`, `cg_fovMin`, and `aim_target_sentient_radius`). The patch appends a zero-initialized `.iw5in` data section and a self-contained `.iw5pr` x86 code section, cleanly separating all per-client state:
+### Campaign preview · Black Tuesday
 
-| Subsystem | Relocated Refs | Player 1 Base | Player 2 Base |
-| --- | --- | --- | --- |
-| Local input state | 74 | `0x02844000` | `0x02844230` |
-| Local command & snapshot queues | 9 | `0x02845000` | `0x02848618` |
-| Local connection state | 105 | `0x0284C000` | `0x0284C188` |
-| Client state & 64-entry command history | 66 | `0x0284D000` | `0x02858E5C` |
-| UI / HUD interface contexts | 35 | `0x02865000` | `0x02867298` |
-| Local visual entity pools & free lists | 18 | `0x0286B000` | `0x0286E200` |
-| View perturbation state, counters & history | 21 | `0x02873000` | `0x02873348` |
-| Aim target sentient state | — | `0x02875000` | `0x02875E60` |
+![Two independent perspectives during the opening street sequence in Black Tuesday](docs/images/black-tuesday-graded.png)
 
-The native `cg_t` map, ownership of first-person weapon models and local Resistance test results are documented in [the player context map](MAPA_CONTEXTO_JUGADORES.md).
+*Black Tuesday, shortly after control returns to the players.* [Original 1080p capture](docs/images/black-tuesday.png)
 
-### 2. Split rendering and presentation (`split_render_targets.hpp`, `split_view_present.cpp`)
+Choose **Campaign → Split Screen → Black Tuesday**. This preview checks the floor, available space and path before placing P2. It keeps the selected teammate through normal play, respects scripted camera sequences and avoids repositioning a restored player at a checkpoint. Head, equipment and upper-body pose handling have also been revised. Campaign progress stays separate from the P2 Special Ops bank.
 
-Each scene draws into a viewport with its own half-height. The compositor copies those rows and presents once per pair. Odd heights assign the remaining row to P2. Multisampled surfaces require a full resolve before the compositor samples the drawn rows. Full-sized post-processing surfaces remain allocated.
+**Only Black Tuesday is included in the campaign preview.** The opening was captured in game. Full mission completion, all checkpoints, scripted events and model combinations still need playtesting.
 
-### 3. Complete Solo Play Decoupling (`specops_menu_probe.cpp`, `.Lg_init_local_coop`)
-- `.Lg_init_local_coop` (`0x515FBC`) strictly gates dual-player mode on the explicit `"splitscreen"` dvar (`0x8441DC`) or active Split Screen menu state (`splitSessionActive` at `MENU_DATA + 64`).
-- Entering `main_selection`, Solo menus (`popmenu_specops_survival`, `popmenu_specops_mission`, `popup_modechoice_simple`), or clicking Solo Play clears `splitSessionActive = 0` and restores single-player `[0x9310F0] = 1`.
+## Modes and controls
 
-### 4. Dual-camera spatial audio (`split_spatial_audio.cpp`)
+| Mode | What to expect |
+| --- | --- |
+| Survival | Shared waves and enemy count. Individual balances, challenges and shop panels. One player can move while the other browses. Resistance is the main live test map. |
+| Special Ops Missions | Select base or installed downloadable content, then choose an operation and difficulty for each player. Mission-specific objectives still need wider testing. |
+| Chaos | Availability follows the base game's content check. |
+| Campaign | Experimental local play on Black Tuesday. |
 
-Both local players publish a listener pose. The audio module computes each listener’s contribution to the output and combines the speaker levels for the sound channel.
+![Both players looking across the square on Resistance](docs/images/resistance-square-graded.png)
 
-### 5. Real-Time Shooting, Close-Range Hitboxes & P2 Visibility (`0x6528C7`)
-- Bypasses the paired native rewind and restore calls for two local players in Special Ops. The original dvar remains under engine control.
-- Overlays real-time P2 `viewangles` during Camera 2 rendering (`.Loverlay_p2_aim`) while respecting scripted `tagInfo` links.
-- Preserves the native snapshot filter for local players. The local scene module submits each teammate’s body to the other player’s view and excludes the camera owner’s body.
+*Two players moving through the same square.* [Original 1080p capture](docs/images/resistance-square.png)
 
-### 6. Per-player HUD placement (`split_hud_placement.cpp`)
-
-The active rendering thread selects the current seat’s two 108-byte `ScreenPlacement` structures. Virtual-to-real HUD scale is uniform in both axes. Each seat uses its own viewport height and the native safe-area settings. Unscoped rendering uses the original placements.
-
-On local two-player map loads, the guest receives a private set of HUD menus, item windows and transition records. Both interfaces use the single visibility slot available in PC menu assets. Global pause stays on the PC interface. The guest's inventory display uses its own game clock and native HUD event.
-
-Survival credits, challenge progress and HUD animation timers are tracked per player. The server sets each player's starting cash for a new match. Wave and remaining enemy counts describe the shared match.
-
-### 7. Controller input and keyboard isolation
-- `MW3Pads.dll` handles native PlayStation input, lightbar, sensors and feedback. The game also supports XInput and a legacy Windows joystick fallback.
-- Unified **XInput** (Xbox 360 / One / Series X|S) + **Sony HID / DirectInput (`winmm.dll`, `VID 0x054C`)** support for DualShock 3, DualShock 4, and DualSense PS5 (USB & Bluetooth) with automatic L2/R2 rest-baseline trigger calibration.
-- **RawInput Hardware Deduplication (`GetRawInputDeviceList` / `GetRawInputDeviceInfoA`):** Detects Microsoft `"IG_"` XInput HID interfaces so no physical Xbox or DS4Windows pad can register simultaneously in XInput and `winmm` or leak between P1 and P2.
-- Throttled 1000 ms USB scan interval (zero stalls on empty slots), 180Hz-safe cached UI button state, and physical Numpad scancode tracking (`0x47..0x53`, `0x37`) immune to NumLock state.
-
-### 8. Local sign-in and profiles (`split_signin.hpp`, `split_guest_profile.hpp`)
-- Special Ops keeps the active profile. To change it, use X on the Split Screen sign-in page. The optional profile picker also offers creation and confirmed deletion under profile options.
-- After joining, P2 can press X on their controller or F2 on the keyboard to select a profile. Y or F3 displays the local storage location for a signed-in P2.
-- The profile store snapshots up to eight native files (main and groups 0_0, 0_5, 0_6, each with a backup). A journal protects switches and the native stats reader handles existing and empty profiles. It verifies the payloads before restoring them.
-- From sign-in, Guest 2 plays with temporary progress. An explicitly selected P2 profile uses `players2/mw3ss_profiles/guest_<account>_<profile>.j2` and keeps XP separately from P1. Back up this file when moving the profile. Direct map launches keep the previous account-based behavior.
-- The game batches guest saves every 15 seconds while playing. A forced exit may lose recent changes. A missing account or unreadable guest save allows temporary play without replacing the existing file.
-
----
-
-## Verified Reference Binaries
-
-All patch offsets are validated against the fixed-base (`0x400000`) x86 PE32 build of MW3 2011:
-
-| Binary | Format | SHA-256 |
+| Player 1 opens Split Screen with | Player 2 joins with | Player 2 uses |
 | --- | --- | --- |
-| Stock `iw5sp.exe` | PE32 x86 (`0x400000`) | `91948eeeab3338f8855f8d03d26f9f0e934cbcd7f21d26b80211ed4c7d650397` |
-| Stock `iw5mp.exe` | PE32 x86 (`0x400000`) | `741ea53ee4d2693f006383f23eeecbfc316447df16d713bc15921b0a1cb9f067` |
-| Patched `iw5sp.exe` (`v1.0.0`) | PE32 x86 (`0x400000`) | `38c6b9fd00828c2217e4d11781a878b48ce4d96940cb225ebc75992045084d4d` |
-| `MW3_Native_SplitScreen_Setup.exe` (`v1.0.0`) | PE32 x86 (subsystem `5.01`) | `6d29620a7338981242724d2088c2323632b0678f96903ca113e5f1571c13db7c` |
+| Controller | A or Cross on another controller | Second controller |
+| Keyboard and mouse | A or Cross | Controller |
+| Controller | Tab | Native PC bindings and mouse |
+| Keyboard and mouse | Tab | Shared keyboard, number pad and arrows |
 
----
+**Sign-in and pause.** Backspace leaves the P2 slot. F3 opens storage when available. X and Y on the keyboard open host options. G or F1 opens the operation summary where available. Start, Options or Esc pauses. Shared-keyboard P2 uses number pad Enter. The pause screen shows the rank and XP of the player who opened it.
 
-## Building from Source
+**Shared keyboard.** Use number pad 8 / 2 / 4 / 6 to move and the arrow keys to look. Number pad 5 interacts, 0 jumps, 1 changes stance and divide readies up. In a shop, use arrows to navigate, 5 to select and 0 to go back. See the [full control list](installer/Guia.txt), [controller guide](pads/README.md) and [PlayStation prompts](assets/playstation/README.md).
 
-### Prerequisites
-- Windows, CMake and Ninja. The 1.0.0 release was built with LLVM-MinGW UCRT 20261020 (Clang 23.1.4), CMake 4.4.4 and Python 3.12.
-- Python 3.11+ with `pefile` for building and `unicorn` for x86 regression tests (`pip install pefile unicorn`)
-- [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw) (`i686-w64-mingw32-clang++`, `i686-w64-mingw32-windres`, `ld.lld`) on `PATH`
-- A clean copy of stock `iw5sp.exe` matching the verified SHA-256 above (read-only; never modified in place)
+## Package and compatibility
 
-### 1. Run Stock Inspection & Command Unit Tests
-```powershell
-python .\inspect_iw5.py "C:\Path\To\Stock\MW3"
-i686-w64-mingw32-clang++ -std=c++20 -O2 -Wall -Wextra -Werror -static split_screen_check.cpp -o MW3.SplitScreenCheck.x86.exe -ld3d9 -luser32
-.\MW3.SplitScreenCheck.x86.exe --commands-only
-```
+- The offline installer includes the game patch, both controller atlases, MW3Pads with Opus, SDL3, default settings, documentation and notices. `mw3-pads/Prompts-HD.zip` has 99 Xbox and 136 PlayStation icons. Leave it packed. Runtime textures are embedded.
+- Setup defaults to English and retains 12 selectable languages. Custom mod menus are in English. Original game text and voice assets follow your installed game language.
+- Back up all of `players2` when moving profiles. Under `mw3ss_profiles`, `.j2` files hold P2 progress, `.j2ui` stores identity choices and `sticks.cfg` stores sensitivity. Keep account data and device logs private.
+- Online play and `iw5mp.exe` are outside the patch. Concurrent purchases on real hardware, additional maps and advanced DualSense and Edge Bluetooth audio and haptics still need verification.
 
-### 2. Build the Patched `iw5sp.exe` into an Isolated Staging Folder
-```powershell
-New-Item -ItemType Directory -Force .\staging | Out-Null
-python .\build_input_test.py `
-  "C:\Path\To\Stock\MW3\iw5sp.exe" `
-  ".\staging\iw5sp.exe" `
-  --command-queues --connection-state --client-state --two-player-probe `
-  --interface-state --guard-interface-events --primary-hud-probe `
-  --local-entities --view-state --target-state --second-command-probe `
-  --pulse-after-spawn --render-probe --alternate-views --composite-views --specops-menu
-```
+### File verification
 
-### 3. Build the controller module and installer
+| File | SHA-256 |
+| --- | --- |
+| Original `iw5sp.exe` | `91948eeeab3338f8855f8d03d26f9f0e934cbcd7f21d26b80211ed4c7d650397` |
+| Patched `iw5sp.exe` | `e8b91b0b426f70794aed81db4080d865312da24a9861de0b0d89323e3874e55c` |
+| Windows setup | `3712287d5819a54656e55e8721b830af6949242dfbb379eb7116f49a69b97133` |
+| Offline ZIP | `09ddc6b03fcb806308148429c9024bb248a2c46fe70b2398bbac3e0d8038febe` |
 
-Run these commands in PowerShell from the repository root. The module build downloads checksum-verified SDL3 and Opus sources unless you pass local folders with `-Sdk` and `-Opus`. The player-facing installer needs no network connection. The full vector sources and baked textures are tracked in `assets/`. To regenerate them, use Node.js 22.2+ with [Xbox](assets/xbox/README.md) and [PlayStation](assets/playstation/README.md) build instructions.
-
-```powershell
-$stock = 'C:\Path\To\Stock\MW3\iw5sp.exe'
-.\pads\build.ps1 -OutputDir .\staging\mw3-pads -Test
-python .\test_split_player_context.py .\staging\iw5sp.exe
-python .\test_split_runtime.py .\staging\iw5sp.exe
-python .\installer\build_installer.py $stock .\staging\iw5sp.exe
-python .\installer\test_installer.py .\MW3_Native_SplitScreen_Setup.exe $stock .\staging\mw3-pads
-```
-
-The release builder pins the verified game and module hashes. A different compiler or edited source can produce a different binary. Review and test such builds before updating the release hashes. The installer tests use temporary folders and avoid desktop shortcuts and Windows registration. Pass earlier setup files after the pads directory to test upgrades from those builds.
+Check a download with `Get-FileHash -Algorithm SHA256 .\MW3_Native_SplitScreen_Setup.exe` in PowerShell.
 
 ### Installer commands
 
-| Command after the setup filename | Effect |
+| Option | Effect |
 | --- | --- |
-| `/S /D="C:\Path\To\MW3"` | Silent installation |
-| `/UNINSTALL /S /D="C:\Path\To\MW3"` | Silent restore |
-| `/LOCAL` with either command above | Limit shortcuts and uninstall operations to the selected folder, leaving registration and the desktop alone |
-| `/LANG=es` | Choose es, en, pt, fr, de, it, ru, pl, tr, ja, ko or zh |
+| `/S /D="path to MW3"` | Silent installation |
+| `/UNINSTALL /S /D="path to MW3"` | Silent restore |
+| `/LOCAL` | Keep shortcut and uninstall changes inside the selected folder |
+| `/LANG=en` | Select es, en, pt, fr, de, it, ru, pl, tr, ja, ko or zh |
 
-## Validation and remaining work
+## Source and testing
 
-- The installed build passed the player-context and runtime checks. The installer suite covers fresh installation, repair, profile preservation, corrupt data, locked files, shortcut conflicts, upgrades and restoration.
-- Virtual controllers cover two-player routing, haptics, lightbar, reconnects and Bluetooth packet handling. Physical DualSense and Edge wireless audio and haptics still need hardware validation.
-- Additional Survival maps, simultaneous purchases, asymmetric Mission objectives, restarts and the campaign prototype need more live playtesting.
+See [build and test instructions](docs/BUILD.md) and the [player context map](MAPA_CONTEXTO_JUGADORES.md). The source repository contains the patch builder, runtime code, controller module, prompt assets, setup sources and tests. The game executable, private profiles and development sessions are excluded.
+
+**About the screenshots.** Both players received separate scripted controller inputs in a private capture build. Frames came directly from the game at 1920 × 1080 with 4× MSAA, high ambient occlusion, full texture detail and 16× anisotropic filtering requested. The gallery uses a hidden HUD for the wide shots and crops from actual menus and gameplay for UI details. The edits adjust tone, saturation and sharpness. The linked originals preserve both views. Capture and scripted input are disabled in the release.
+
+This is an unofficial community mod. It requires your own compatible copy of the game.

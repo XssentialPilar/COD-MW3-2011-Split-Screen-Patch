@@ -274,7 +274,7 @@ static_assert(sizeof(MenuStorage) <= SPLIT_MENU_OFFSET);
 
 constexpr char newButtonName[] = "SPECOPS_BUTTON_LIST_SPLIT";
 constexpr char soloButtonName[] = "SPECOPS_BUTTON_LIST_2";
-constexpr char newLabel[] = "PANTALLA DIVIDIDA";
+constexpr char newLabel[] = "SPLIT SCREEN";
 constexpr char currentRow[] = "ui_buttonNavGroupCurrent";
 constexpr char selection[] = "ui_swf_selection";
 constexpr char actionScript[] =
@@ -599,7 +599,7 @@ void loadProfileDb(MenuStorage& storage) {
             auto& db=storage.profDb;
             db.count=1; db.nextId=2; db.activeId=1;
             db.entries[0].id=1;
-            appendText(db.entries[0].name,"PERFIL 1");
+            appendText(db.entries[0].name,"PROFILE 1");
             NativeWriteTimes times{};
             if (!readNativeTimes(original,times)) { storage.profileIoFailed=true; return; }
             db.entries[0].hasStatFile=times.mask!=0;
@@ -653,30 +653,30 @@ void refreshProfileLabels(MenuStorage& storage) {
     if (storage.selectedIdx >= storage.profDb.count) storage.selectedIdx = 0;
     const ProfileEntry& cur = storage.profDb.entries[storage.selectedIdx];
 
-    char* p = appendText(storage.lblStatusBuf, "ACTIVO: ");
+    char* p = appendText(storage.lblStatusBuf, "ACTIVE: ");
     for (U32 i=0;i<storage.profDb.count;++i) {
         const auto& active=storage.profDb.entries[i];
         if (active.id!=storage.profDb.activeId) continue;
         p=appendText(p,active.name);
-        appendText(p,active.hasStatFile ? "  [GUARDADO SEGURO]" : "  [PERFIL NUEVO]");
+        appendText(p,active.hasStatFile ? "  [SAVED]" : "  [NEW PROFILE]");
         break;
     }
 
-    if (storage.profileIoFailed) appendText(storage.lblStatusBuf,"ERROR AL ACCEDER AL GUARDADO");
-    p = appendText(storage.lblUseBuf, "USAR PERFIL: ");
+    if (storage.profileIoFailed) appendText(storage.lblStatusBuf,"SAVE UNAVAILABLE");
+    p = appendText(storage.lblUseBuf, "USE PROFILE: ");
     appendText(p, cur.name);
 
-    p = appendText(storage.lblSwitchBuf, "CAMBIAR PERFIL (");
+    p = appendText(storage.lblSwitchBuf, "CHANGE PROFILE (");
     p = appendUint(p, storage.selectedIdx + 1u);
     p = appendText(p, " / ");
     p = appendUint(p, storage.profDb.count);
     appendText(p, ")");
 
     if (storage.deleteConfirmArmed) {
-        p = appendText(storage.lblDeleteBuf, "CONFIRMAR ELIMINAR: ");
+        p = appendText(storage.lblDeleteBuf, "CONFIRM DELETE: ");
         appendText(p, cur.name);
     } else {
-        appendText(storage.lblDeleteBuf, "ELIMINAR PERFIL SELECCIONADO");
+        appendText(storage.lblDeleteBuf, "DELETE SELECTED PROFILE");
     }
 
     storage.profDisp.statusLabel->data = reinterpret_cast<U32>(storage.lblStatusBuf);
@@ -746,7 +746,7 @@ void createNewProfile(MenuStorage& storage) {
     zeroBytes(reinterpret_cast<Byte*>(&e), sizeof(e));
     e.id = id;
     e.hasStatFile = 0;
-    char* p = appendText(e.name, "PERFIL ");
+    char* p = appendText(e.name, "PROFILE ");
     appendUint(p, id);
     storage.selectedIdx = idx;
     if (!saveProfileDb(storage)) { --storage.profDb.count; --storage.profDb.nextId; storage.selectedIdx=0; storage.profileIoFailed=true; }
@@ -770,7 +770,7 @@ void deleteSelectedProfile(MenuStorage& storage) {
         auto& next=db.entries[1];
         next={};
         next.id=db.nextId++;
-        appendUint(appendText(next.name,"PERFIL "),next.id);
+        appendUint(appendText(next.name,"PROFILE "),next.id);
         ++db.count;
     }
     if (db.activeId==delId) {
@@ -1076,9 +1076,9 @@ Byte* buildHostPicker(MenuStorage& s,const Byte* source) {
     const auto* create=appendScript(s,actNewScript);
     const auto* erase=appendScript(s,actDelScript);
     if (!use || !next || !options || !create || !erase) return nullptr;
-    auto* host=cloneTextPanel(s,source,"mw3_so_host","CAMBIAR PERFIL","Usar","Cambiar",use,next,s.closePanel);
-    s.profileOptions=cloneTextPanel(s,source,"mw3_so_options","PERFILES LOCALES",
-        "Crear nuevo perfil","Eliminar perfil",create,erase,s.closePanel);
+    auto* host=cloneTextPanel(s,source,"mw3_so_host","CHANGE PROFILE","Use","Change",use,next,s.closePanel);
+    s.profileOptions=cloneTextPanel(s,source,"mw3_so_options","LOCAL PROFILES",
+        "Create profile","Delete profile",create,erase,s.closePanel);
     if (!host || !s.profileOptions) return nullptr;
     auto** items=field<Byte**>(host,menuItems);
     auto** edit=field<Byte**>(s.profileOptions,menuItems);
@@ -1091,7 +1091,7 @@ Byte* buildHostPicker(MenuStorage& s,const Byte* source) {
         field<Byte*>(items[i],itemParent)=host;
     }
     field<const HandlerSet*>(items[14],itemAction)=options;
-    if (!setLabel(s,items[15],"Opciones de perfil")) return nullptr;
+    if (!setLabel(s,items[15],"Profile options")) return nullptr;
     field<U32>(host,menuItemCount)=16;
     auto token=[](Byte* item) { return const_cast<Token*>(field<const Statement*>(item,itemTextExpression)->tokens)+1; };
     s.profDisp={token(items[9]),token(items[11]),token(items[13]),token(edit[11]),token(edit[13])};
@@ -1179,6 +1179,8 @@ bool appendProfileCard(MenuStorage& storage, Byte* menu, Byte** items, U32& coun
 bool twoLocalClients();
 #include "split_pad_icons.hpp"
 #include "split_menu_prompts.hpp"
+bool menuHasFocus(const MenuStorage&);
+#include "split_identity.hpp"
 #include "split_signin.hpp"
 #include "split_operation_room.hpp"
 #include "split_mode_select.hpp"
@@ -1431,7 +1433,7 @@ bool menuHasFocus(const MenuStorage& storage) {
 
 bool preparePanels(MenuStorage& storage, Byte* context, Byte* root) {
     const U32 count = field<U32>(context, menuListCount);
-    if (count>640-25) return false;
+    if (count>640-28) return false;
     storage.front=reserve<operation_room::State>(storage);
     storage.prompts=reserve<prompts::State>(storage);
     if (!storage.front || !storage.prompts) return false;
@@ -1475,8 +1477,8 @@ bool preparePanels(MenuStorage& storage, Byte* context, Byte* root) {
 
     if (!buildRegistrationActions(storage,textSource)) return false;
     auto* profile = buildHostPicker(storage,textSource);
-    auto* join = cloneTextPanel(storage, textSource, "mw3_so_join", "JUGADORES LOCALES",
-                           "CONTINUAR", "VOLVER A OPERACIONES", nullptr, leaveJoin, leaveJoin);
+    auto* join = cloneTextPanel(storage, textSource, "mw3_so_join", "LOCAL PLAYERS",
+                           "CONTINUE", "BACK TO SPECIAL OPS", nullptr, leaveJoin, leaveJoin);
     const GuestDisplay joinGuest = join ? arrangeSignIn(storage,join,rootItems,barracks) : GuestDisplay{};
     if (!joinGuest.menu || !nativeRoom || field<U32>(nativeRoom,menuItemCount)!=189) return false;
     auto* modes=operation_room::modes(storage,source,nativeRoom,textSource,barracks,rootItems,backToJoin);
@@ -1556,7 +1558,10 @@ bool preparePanels(MenuStorage& storage, Byte* context, Byte* root) {
     }
     menus[count+23]=ui.chaos;
     menus[count+24]=storage.campaignMission;
-    field<U32>(context,menuListCount)=count+25;
+    menus[count+25]=identity::panel().soldier;
+    menus[count+26]=identity::panel().editor;
+    menus[count+27]=identity::panel().accept;
+    field<U32>(context,menuListCount)=count+28;
     refreshGuestDisplay(storage);
     return true;
 }
@@ -1586,6 +1591,7 @@ bool twoLocalClients() {
 #include "split_pause.hpp"
 #include "split_guest_profile.hpp"
 #include "split_hud_bindings.hpp"
+#include "split_compass.hpp"
 #include "split_prompt_text.hpp"
 #include "split_pad_controls.hpp"
 #include "split_stock_prompt.hpp"
@@ -1789,14 +1795,8 @@ bool onStack(const Byte* menu) {
         if (field<const Byte*>(ui,menuStack+4*i)==menu) return true;
     return false;
 }
-void guestLabel(MenuStorage& s) {
-    const char* name=s.guestChoice && s.guestChoice<=s.profDb.count ?
-        s.profDb.entries[s.guestChoice-1].name : "INVITADO 2";
-    appendText(appendText(s.guestChoiceText,"Usar perfil: "),name);
-    s.guestChoiceLabel->data=reinterpret_cast<U32>(s.guestChoiceText);
-}
 void refreshGuestCard(MenuStorage& s) {
-    const char* label="INVITADO 2";
+    const char* label="GUEST 2";
     U32 id=0;
     for (U32 i=0;i<s.profDb.count && s.profLoaded;++i) {
         if (s.profDb.entries[i].id!=s.guestId) continue;
@@ -1804,6 +1804,11 @@ void refreshGuestCard(MenuStorage& s) {
         label=s.profDb.entries[i].name;
     }
     s.guestId=id;
+    auto person=identity::lookup(id);
+    if (person.name[0]) label=person.name;
+    auto& current=local_menu::personal();
+    current.body=person.body;
+    appendText(current.alias,label);
     appendText(s.guestNameText,label);
     appendText(s.rankText,"1");
     const char* badge="rank_so_pvt1";
@@ -1880,24 +1885,32 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
             if (onStack(storage.join)) storage.pendingJoin=menu==storage.joinEvent[0] ? 1u : 2u;
             return;
         }
+        auto& panel=identity::panel();
         if (menu==storage.guestSelect || menu==storage.joinEvent[2]) {
-            if (menu==storage.guestSelect) {
-                storage.guestChoice=0;
-                if (storage.profLoaded)
-                    for (U32 i=0;i<storage.profDb.count;++i)
-                        if (storage.profDb.entries[i].id==storage.guestId) storage.guestChoice=i+1;
-            } else if (storage.profLoaded) {
-                storage.guestChoice=(storage.guestChoice+1)%(storage.profDb.count+1);
-            }
-            guestLabel(storage);
+            identity::choose(storage,menu!=storage.guestSelect);
+            return;
+        }
+        if (menu==panel.soldier && onStack(panel.editor)) {
+            panel.inputBody^=1;
+            identity::caption();
+            return;
+        }
+        if (menu==panel.editor) { identity::edit(storage,true); return; }
+        if (menu==panel.accept && onStack(panel.editor)) {
+            panel.draft.body=panel.inputBody;
+            appendText(panel.draft.name,panel.input);
+            identity::labels(storage);
+            reinterpret_cast<void(*)(void*,const char*)>(0x5262A0)(context,"mw3_j2_name");
             return;
         }
         if (menu == storage.actProfUse) {
             if (onStack(storage.guestSelect)) {
-                storage.guestId=storage.profLoaded && storage.guestChoice &&
-                    storage.guestChoice<=storage.profDb.count ?
-                    storage.profDb.entries[storage.guestChoice-1].id : 0;
+                if (!identity::commit(storage)) {
+                    appendText(storage.guestChoiceText,"Save failed - Retry");
+                    return;
+                }
                 refreshGuestCard(storage);
+                refreshGuestDisplay(storage);
                 reinterpret_cast<void(*)(void*,const char*)>(0x5262A0)(context,"mw3_so_guest");
                 return;
             }
@@ -1907,7 +1920,12 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
         }
         if (menu == storage.actProfNext) { cycleNextProfile(storage); return; }
         if (menu == storage.actProfNew)  { createNewProfile(storage); return; }
-        if (menu == storage.actProfDel)  { deleteSelectedProfile(storage); return; }
+        if (menu == storage.actProfDel) {
+            deleteSelectedProfile(storage);
+            if (storage.joinedPad && storage.guestId && !identity::index(storage,storage.guestId))
+                refreshGuestCard(storage);
+            return;
+        }
         if (menu == storage.actModeSolo) {
             // Explicitly clicked Solo Play -> completely disconnect Split Screen!
             storage.splitSessionActive = 0;
@@ -2108,7 +2126,7 @@ extern "C" void poll_specops_join() {
     }
     syncArmory(context,count);
     local_pause::sync(context,count);
-    pad_controls::refresh(topPanel);
+    pad_controls::refresh(topPanel,true);
     if (!storage.splitSessionActive && campaign_menu::route()!=campaign_menu::mission) storage.pendingMapInput = 0;
     if (storage.pendingMapInput && count == 0 && storage.joinedPad &&
             *reinterpret_cast<const U32*>(P1_KEYCATCHERS_ADDRESS + 8) == 6 &&
@@ -2138,7 +2156,8 @@ extern "C" void poll_specops_join() {
         if (local_pause::state().seat==2) navFlags|=16u;
         if (storage.splitSessionActive || storage.guestModal || (campaign_menu::route() && storage.joinedPad)) navFlags |= 8u;
         if (storage.guestModal && (!privateShop || (local_menu::owner()&2))) navFlags |= 16u;
-        if (topPanel && (topPanel==storage.guestSelect || topPanel==storage.guestDevicePanel) &&
+        if (topPanel && (topPanel==storage.guestSelect || topPanel==storage.guestDevicePanel ||
+                         topPanel==identity::panel().editor) &&
                 storage.joinedPad!=keyboardSeat)
             navFlags |= 16u;
         armory::Binding guestKeys((local_menu::owner()&2)!=0 && !local_menu::guestPC());
@@ -2153,6 +2172,7 @@ extern "C" void poll_specops_join() {
 
     if (storage.status != 4) return;
 
+    if (topPanel && topPanel==identity::panel().editor) identity::edit(storage,false);
     menu_pulse::update(storage,topPanel);
     if (!count || count > 16) return;
     if (!storage.xinputChecked) {
@@ -2273,7 +2293,10 @@ extern "C" void poll_specops_join() {
             pc.host=*reinterpret_cast<const U32*>(GUEST_INPUT_STATE_ADDRESS+56);
 #endif
         storage.guestId=0;
-        if (storage.joinedPad) refreshGuestCard(storage);
+        if (storage.joinedPad) {
+            identity::join(storage);
+            refreshGuestCard(storage);
+        } else local_menu::personal().alias[0]=0;
     }
     storage.keyStateMask = (tabDown ? 1u : 0u) | (backKeyDown ? 2u : 0u);
     storage.connectedMask = connected;

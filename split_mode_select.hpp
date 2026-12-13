@@ -26,12 +26,12 @@ Byte* modes(MenuStorage& s,const Byte* source,const Byte* native,const Byte* tex
     if (!menu || !tpl || !src || !tpl[9]) return nullptr;
     Page p{s,menu,field<const Byte* const*>(barracks,menuItems)[103],field<const Byte* const*>(text,menuItems)[11]};
     frame(p,root,src,2);
-    p.text("INICIAR OPERACI\xD3N",{-425,-170,275,20,2,2},.38f);
+    p.text("START OP",{-425,-170,275,20,2,2},.38f);
     name(p,root,0,{-386,39,236,17,2,2},true);
     name(p,root,1,{-386,75,236,17,2,2},true);
     p.fill({-640,-480,1280,960,2,2},0,.89f);
     tint(p.fill({-230,-148,460,296,2,2},0,1),.09f,.11f,.10f,1);
-    p.text("ELEGIR MODO DE JUEGO",{-230,-148,460,23,2,2},.33f,9,9);
+    p.text("CHOOSE GAME MODE",{-230,-148,460,23,2,2},.33f,9,9);
     auto& f=s.front->mode;
     f.rows=3;
     f.step=88;
@@ -39,7 +39,7 @@ Byte* modes(MenuStorage& s,const Byte* source,const Byte* native,const Byte* tex
         appendScript(s,"\"play\" \"mouse_click\" ; \"open\" \"mw3_so_pack_survival\" ; "),
         appendScript(s,"\"play\" \"mouse_click\" ; \"open\" \"mw3_so_pack_missions\" ; "),
         chaosRoute(s,tpl[9])};
-    constexpr const char* labels[]={"SUPERVIVENCIA","MISIONES","CAOS"};
+    constexpr const char* labels[]={"SURVIVAL","MISSIONS","CHAOS"};
     for (U32 i=0;i<3;++i) {
         const float y=-124+i*88.0f;
         f.buttons[i]=p.action(tpl[5+2*i],{-230,y,460,88,2,2},actions[i]);
@@ -69,7 +69,7 @@ Byte* pack(MenuStorage& s,const Byte* source,const Byte* text,const Byte* barrac
     p.fill({-640,-480,1280,960,2,2},0,.87f);
     tint(p.fill({-130,-36,260,72,2,2},0,1),.14f,.16f,.15f,1);
     p.fill({-130,-36,260,23,2,2},.07f,1);
-    p.text("ELEGIR CONTENIDO",{-122,-36,242,22,2,2},.33f,8,9);
+    p.text("CHOOSE CONTENT",{-122,-36,242,22,2,2},.33f,8,9);
     auto& f=s.front->pack[mission];
     f.rows=2;
     f.step=23;
@@ -82,7 +82,7 @@ Byte* pack(MenuStorage& s,const Byte* source,const Byte* text,const Byte* barrac
     for (U32 j=0;j<2;++j) {
         const float y=-13+j*23.0f;
         f.buttons[j]=p.action(tpl[10+2*j],{-130,y,260,21,2,2},appendScript(s,j ? dlc : disk));
-        f.labels[j]=p.text(j ? "CONTENIDO DESCARGABLE" : "CONTENIDO DEL DISCO",{-122,y,224,21,2,2},.37f,8);
+        f.labels[j]=p.text(j ? "DOWNLOADABLE CONTENT" : "BASE GAME",{-122,y,224,21,2,2},.37f,8);
     }
     tint(p.fill({-130,33,260,3,2,2},0,1),.27f,.32f,.23f,1);
     p.prompt(118,-2,0,&f);

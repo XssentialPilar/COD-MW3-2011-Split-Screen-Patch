@@ -42,7 +42,10 @@ struct Cache {
     const Byte* source;
     Tile tiles[tileCount];
     U32 draws[tileCount];
+    Tile compass;
 };
+// tileCount remains the sentinel for an unmapped button.
+constexpr U32 compassId=tileCount+1;
 static_assert(sizeof(Cache)<=0x7000);
 inline Cache& cache() {
     return *reinterpret_cast<Cache*>(MENU_DATA_ADDRESS+SPLIT_ARMORY_OFFSET+0x208000);
@@ -53,6 +56,24 @@ template<class T> inline T method(void* p,U32 i) {
 inline void release(void* p) {
     if (p) method<U32(__stdcall*)(void*)>(p,2)(p);
 }
+// Draw the neutral D-pad at each mip size, once per device. Keep the
+// inexpensive inventory/button atlas and its indices unchanged.
+inline void compassRow(Byte* pixels,U32 side,U32 y) {
+    const int v=int((2*y+1)*64/side)-64;
+    for (U32 x=0;x<side;x++,pixels+=4) {
+        const int u=int((2*x+1)*64/side)-64;
+        const int r=u*u+v*v, ax=u<0 ? -u : u, ay=v<0 ? -v : v;
+        const int edge=ax<ay ? ax : ay;
+        const bool cross=edge<19;
+        int l=35,alpha=130;
+        if (r>=4096) { l=0; alpha=0; }
+        else if (r>3600) { l=12; alpha=210; }
+        else if (r>3249 || (edge<23 && !cross)) { l=170; alpha=188; }
+        else if (cross) { l=85-v/5; alpha=190; }
+        pixels[0]=Byte(l+6); pixels[1]=Byte(l+4); pixels[2]=Byte(l);
+        pixels[3]=Byte(v>12 ? alpha*(76-v)/64 : alpha);
+    }
+}
 inline void* upload(void* dev,U32 id) {
     using Create=int(__stdcall*)(void*,U32,U32,U32,U32,U32,U32,void**,void*);
     struct Locked { int pitch; Byte* bits; };
@@ -62,17 +83,20 @@ inline void* upload(void* dev,U32 id) {
     // A8R8G8B8, D3DPOOL_MANAGED. The driver retains it across a normal Reset.
     const U32 width=id<fullSize ? 128 : 64, levels=id<fullSize ? 4 : 3;
     if (method<Create>(dev,23)(dev,width,width,levels,0,21,1,&tex,nullptr)<0 || !tex) return nullptr;
-    const Byte* data=id<actions ? xbox_tiles+id*87040 :
+    const Byte* data=id==compassId ? nullptr : id<actions ? xbox_tiles+id*87040 :
         id<fullSize ? ps_tiles+(id-actions)*87040 : ps_tiles+28*87040+(id-fullSize)*21504;
     for (U32 level=0;level<levels;++level) {
         const U32 side=width>>level;
         Locked lock{};
         if (method<Lock>(tex,19)(tex,level,&lock,nullptr,0)<0) { release(tex); return nullptr; }
         const bool valid=lock.bits && lock.pitch>=static_cast<int>(side*4);
-        if (valid) for (U32 y=0;y<side;++y)
-            copyBytes(lock.bits+lock.pitch*y,data+y*side*4,side*4);
+        if (valid) for (U32 y=0;y<side;++y) {
+            auto* row=lock.bits+lock.pitch*y;
+            if (data) copyBytes(row,data+y*side*4,side*4);
+            else compassRow(row,side,y);
+        }
         if (method<Unlock>(tex,20)(tex,level)<0 || !valid) { release(tex); return nullptr; }
-        data+=side*side*4;
+        if (data) data+=side*side*4;
     }
     return tex;
 }
@@ -90,6 +114,9 @@ inline bool prepare() {
             tile.texture=nullptr;
             tile.failed=0;
         }
+        release(c.compass.texture);
+        c.compass.texture=nullptr;
+        c.compass.failed=0;
         c.device=dev;
         c.white=white;
         c.source=image;
@@ -98,12 +125,12 @@ inline bool prepare() {
     return false;
 }
 inline Byte* material(U32 id) {
-    if (id>=tileCount) return nullptr;
+    if (id>=tileCount && id!=compassId) return nullptr;
     prepare();
     auto& c=cache();
     if (!c.device || c.device!=*reinterpret_cast<void**>(0x21cd928) ||
         c.white!=*reinterpret_cast<const Byte**>(0x21d2c34)) return nullptr;
-    auto& t=c.tiles[id];
+    auto& t=id==compassId ? c.compass : c.tiles[id];
     if (t.failed) return nullptr;
     if (!t.texture) {
         t.texture=upload(c.device,id);

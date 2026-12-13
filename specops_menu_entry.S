@@ -131,6 +131,10 @@ specops_join_frame:
     jmp split_action_down
 .org 0x260, 0xcc
     jmp split_action_up
+.org 0x270, 0xcc
+    jmp split_compass_pic
+.org 0x280, 0xcc
+    jmp split_stance_alpha
 #endif
 
 .section .rodata,"a"
