@@ -1,0 +1,7 @@
+*.bgra binary
+*.png binary
+*.svg text eol=lf
+*.ini text eol=crlf
+*.ps1 text eol=crlf
+*.md text eol=lf
+*.txt text eol=lf

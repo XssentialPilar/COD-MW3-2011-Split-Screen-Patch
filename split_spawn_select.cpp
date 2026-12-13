@@ -283,11 +283,21 @@ bool pickDistinctSpawn(U32 slot, const float* fallbackOrigin, float* outOrigin, 
     return false;
 }
 
+#if MENU_DATA_ADDRESS
+#include "split_local_menu.h"
+#include "split_campaign.hpp"
+#endif
 } // namespace
 
 extern "C" __attribute__((section(".entry")))
 void handle_split_spawn(U32 mode, U32 slot, float* origin, float* angles, SpawnTelemetry* telemetry) {
     if (slot >= 32u || !telemetry) return;
+#if MENU_DATA_ADDRESS
+    if (story::state().playing) {
+        if (mode==1 && slot==1) story::update(telemetry);
+        return;
+    }
+#endif
 
     const U32 slotBit = 1u << slot;
     if (mode == 0u) {

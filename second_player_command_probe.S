@@ -1,8 +1,17 @@
 #include "split_audio_layout.h"
+#include "split_local_menu.h"
 .intel_syntax noprefix
 .text
 
 .Lorigin:
+#if COMPOSITE_VIEWS && MENU_DATA_ADDRESS
+    # Snapshot just the input axes. The native command builder remains the
+    # sole consumer of mouse events, acceleration, binds and sensitivity.
+    mov edx, [P2_CLIENT - 0xBE5C + 0x58]
+    mov [SPLIT_PC_STATE], edx
+    mov edx, [P2_CLIENT - 0xBE5C + 0x5c]
+    mov [SPLIT_PC_STATE+4], edx
+#endif
     # Execute the original P1 command frame with EAX still set to zero.
     call .Lorigin + (0x57E5B0 - PROBE_BASE)
     pushfd
@@ -20,6 +29,9 @@
     cmp dword ptr [P2_CONNECTION_STATE], 6
     jne .Ldone
 #if COMPOSITE_VIEWS
+    call .Lplayable_split
+    test eax,eax
+    jz .Ldone
     call .Lvalidated_guest_state
     test eax, eax
     jz .Ldone
@@ -872,7 +884,7 @@
 
     # The two stages of a camera frame must agree on the seat. -1 means stock.
 .Lchoose_frame_seat:
-    call .Lis_ui_active
+    call .Lglobal_ui
     test eax, eax
     jnz .Lno_split_seat
     cmp dword ptr [CAMERA_SCOPE], -1
@@ -889,16 +901,9 @@
     jne .Lno_split_seat
     cmp dword ptr [0x1e02b0c], 4
     jne .Lno_split_seat
-    mov eax, dword ptr [0x1e06e80]
-    test eax, eax
+    call .Lplayable_split
+    test eax,eax
     jz .Lno_split_seat
-    mov eax, dword ptr [eax + 0xc]
-    test eax, eax
-    jz .Lno_split_seat
-    cmp word ptr [eax], 0x6f73        # local Special Ops map prefix "so_"
-    jne .Lno_split_seat
-    cmp byte ptr [eax + 2], 0x5f
-    jne .Lno_split_seat
     cmp dword ptr [0x1e06980], 0x1197d48
     jne .Lno_split_seat
     cmp dword ptr [0x1197be4], SERVER_STATE_P1
@@ -989,6 +994,13 @@
     inc dword ptr [PRIMARY_LISTENER_UPDATES]
     jmp .Lorigin + (0x4a1830 - PROBE_BASE)
 .Lcheck_listener_active:
+#if MENU_DATA_ADDRESS
+    cmp dword ptr [CAMPAIGN_PLAYING],1
+    jne 1f
+    cmp dword ptr [CAMPAIGN_STATE+8],0
+    je .Lclear_guest_listener
+1:
+#endif
     cmp dword ptr [0x9310f0],2
     jne .Lclear_guest_listener
     cmp dword ptr [P2_CONNECTION_STATE],6
@@ -1149,7 +1161,7 @@
 
     .org PRIMARY_PREDICTION_ENTRY, 0xcc
 .Lpredict_local_player:
-    call .Llocal_specops_split
+    call .Llocal_split
     test eax,eax
     jz .Lnative_prediction
     cmp ebx,1
@@ -1173,7 +1185,7 @@
     jnz .Lpublish_authority
     cmp dword ptr [esp + 4], 0
     je .Lnative_post_prediction
-    call .Llocal_specops_split
+    call .Llocal_split
     test eax,eax
     jz .Lnative_post_prediction
     jmp .Lpost_prediction_done
@@ -1200,7 +1212,7 @@
     jmp .Lorigin + (0x4b8e70 - PROBE_BASE)
 
 .Lvalidated_guest_state:
-    call .Llocal_specops_split
+    call .Llocal_split
     test eax, eax
     jz .Lunbound_guest
     cmp dword ptr [0x1e02b0c], 4         # Server client 1 is active.
@@ -1268,7 +1280,7 @@
     ret
 
 .Lapply_hud_aspect:
-    call .Lis_ui_active
+    call .Lglobal_ui
     test eax, eax
     jnz .Lhud_skip
     push dword ptr [CAMERA_SCOPE]
@@ -1501,25 +1513,7 @@
     mov ecx, AUDIO_STORAGE_BYTES / 4
     rep stosd
 .Lg_init_check_mode:
-    cmp byte ptr [0xa98aac], 0
-    jne .Lg_init_done
-    mov eax, dword ptr [0x1e06e80]
-    test eax, eax
-    jz .Lg_init_done
-    mov eax, dword ptr [eax + 0xc]
-    test eax, eax
-    jz .Lg_init_done
-    cmp word ptr [eax], 0x6f73        # local Special Ops map prefix "so_"
-    jne .Lg_init_done
-    cmp byte ptr [eax + 2], 0x5f
-    jne .Lg_init_done
-    # Explicit dvar "splitscreen" == 1?
-    mov edi, 0x8441dc                      # "splitscreen"
-    call .Lorigin + (0x62abe0 - PROBE_BASE)
-    test eax, eax
-    jz .Lg_init_check_menu
-    cmp byte ptr [eax + 0xc], 0
-    jne .Lg_init_enable_split
+    jmp .Lcheck_campaign
 .Lg_init_check_menu:
 #if MENU_DATA_ADDRESS
     cmp dword ptr [MENU_DATA_ADDRESS + 64], 0
@@ -1534,7 +1528,28 @@
     jne .Lg_init_done
 #endif
 .Lg_init_enable_split:
+    # A replay can keep cl[1] alive across G_InitGame. 50A4C0 drains the
+    # unpublished part of this ring via 4426C0, which accepts even a command
+    # from the previous level. That future timestamp blocks guest input.
+    # Reset only guest gameplay data, before spawn and before publishing
+    # two seats. Leave controller assignments and the host client alone.
+    xor eax, eax
+    mov edi, P2_CLIENT + 0x70
+    mov ecx, (64 * 64 + 8) / 4         # ring, generated and consumed (+1070/+1074)
+    rep stosd
+    mov dword ptr [P2_CLIENT + 0x54], eax
+    mov edi, 0x1e06940                 # sv[1].lastUsercmd, ends before gentity
+    mov ecx, 16
+    rep stosd
+    mov edi, GUEST_INPUT_STATE + 24    # previous buttons through switch timer
+    mov ecx, 5
+    rep stosd
+    mov dword ptr [GUEST_INPUT_STATE + 204], eax
     mov dword ptr [0x9310f0], 2
+#if MENU_DATA_ADDRESS
+    cmp dword ptr [CAMPAIGN_PLAYING],0
+    jne .Lg_init_done
+#endif
     push 0
     push 0x857e4c                          # "solo_play"
     call .Lorigin + (0x44d700 - PROBE_BASE)
@@ -1569,7 +1584,7 @@
     cmp eax, 4
     jae .Lspawn_point_done
     mov ebx, eax
-    call .Llocal_specops_split
+    call .Llocal_split
     test eax, eax
     jz .Lspawn_point_done
     push SPAWN_STATE
@@ -1601,7 +1616,7 @@
     cmp eax, 4
     jae .Lend_frame_done
     push eax
-    call .Llocal_specops_split
+    call .Llocal_split
     pop ecx
     test eax, eax
     jz .Lend_frame_done
@@ -1642,10 +1657,10 @@
     # edx = wParam (VK), eax = lParam. Swallow P2 dedicated keys during live split-screen!
     push edx
     push eax
-    call .Lis_ui_active
+    call .Lglobal_ui
     test eax, eax
     jnz .Lkey_pass_through
-    call .Llocal_specops_split
+    call .Lplayable_split
     test eax, eax
     jz .Lkey_pass_through
     cmp dword ptr [P2_CONNECTION_STATE], 6
@@ -1910,13 +1925,13 @@
     # server owns both players at the current tick. Bypass rewind and its
     # matching restore together, only when no remote client participates.
     .org 0x1ec0, 0xcc
-    call .Llocal_specops_split
+    call .Llocal_split
     test eax, eax
     jnz 1f
     jmp .Lorigin + (0x4ba400 - PROBE_BASE)
 1:  ret
     .org 0x1ee0, 0xcc
-    call .Llocal_specops_split
+    call .Llocal_split
     test eax, eax
     jnz 1f
     jmp .Lorigin + (0x4b59c0 - PROBE_BASE)
@@ -2000,7 +2015,7 @@
     .org \offset, 0xcc
     cmp dword ptr [esp + \seat_offset], 1
     jne 1f
-    call .Llocal_specops_split
+    call .Llocal_split
     test eax, eax
     jz 1f
     lea eax, [esp + 4]
@@ -2053,7 +2068,7 @@
     pushad
     cmp esi, 1
     jne 1f
-    call .Llocal_specops_split
+    call .Llocal_split
     test eax, eax
     jz 1f
     push 0
@@ -2122,7 +2137,7 @@
     jz 2f
     cmp dword ptr [GUEST_READY],1
     jne 2f
-    call .Lis_ui_active
+    call .Lglobal_ui
     test eax,eax
     jnz 2f
     add esi,esi                        # two render passes for one display frame
@@ -2130,5 +2145,190 @@
 1:  popfd
     fcom qword ptr [0x858660]          # original native clock limit still applies
     jmp .Lorigin + (0x45865e - PROBE_BASE)
+
+.Lglobal_ui:
+#if MENU_DATA_ADDRESS
+    cmp dword ptr [SPLIT_MENU_OWNER], 0
+    je .Lis_ui_active
+    xor eax,eax
+    ret
+#else
+    jmp .Lis_ui_active
+#endif
+
+    .org 0x2480, 0xcc
+.Ldraw_first_person:
+    mov eax, dword ptr [CAMERA_SCOPE]
+    dec eax
+    cmp eax, 1
+    ja 1f
+    push dword ptr [esp + 4]            # original PC renderer client argument
+    push eax                            # active local seat
+    push esp
+    push 22
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp, 16
+    ret
+1:  jmp .Lorigin + (0x4c7380 - PROBE_BASE)
+    .org 0x24b0, 0xcc
+.Lfirst_person_blend:
+    pushfd
+    cmp dword ptr [CAMERA_SCOPE], 1
+    jb 1f
+    cmp dword ptr [CAMERA_SCOPE], 2
+    ja 1f
+    pushad
+    push ebx                           # source playerState
+    push 23
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp, 8
+    push eax
+    fld dword ptr [esp]
+    add esp, 4
+    popad
+    popfd
+    jmp .Lorigin + (0x5774ca - PROBE_BASE)
+1:  popfd
+    fld dword ptr [ebx + 0x338]
+    jmp .Lorigin + (0x5774ca - PROBE_BASE)
+    .org 0x24f0, 0xcc
+.Lregister_guest_hud:
+    push 3
+    mov eax, AUDIO_HUD_ADDRESS
+    call eax
+    pop ecx
+    jmp .Lorigin + (0x40fa00 - PROBE_BASE)
+    .org 0x2500, 0xcc
+.Lcheck_campaign:
+#if MENU_DATA_ADDRESS
+    mov edi, CAMPAIGN_PLAYING
+    mov ecx, 27
+    xor eax,eax
+    rep stosd
+#endif
+    cmp byte ptr [0xa98aac],0
+    jne .Lg_init_done
+    mov eax,[0x1e06e80]
+    test eax,eax
+    jz .Lg_init_done
+    mov eax,[eax+12]
+    test eax,eax
+    jz .Lg_init_done
+    cmp word ptr [eax],0x6f73
+    jne .Lcheck_story
+    cmp byte ptr [eax+2],0x5f
+    jne .Lg_init_done
+    mov edi,0x8441dc
+    call .Lorigin + (0x62abe0 - PROBE_BASE)
+    test eax,eax
+    jz .Lg_init_check_menu
+    cmp byte ptr [eax+12],0
+    jne .Lg_init_enable_split
+    jmp .Lg_init_check_menu
+.Lcheck_story:
+#if MENU_DATA_ADDRESS
+    cmp dword ptr [CAMPAIGN_STATE],2
+    jne .Lg_init_done
+    cmp dword ptr [MENU_DATA_ADDRESS+40],1
+    jb .Lg_init_done
+    cmp dword ptr [MENU_DATA_ADDRESS+40],9
+    ja .Lg_init_done
+    mov esi,eax
+    .byte 0xbf
+    .long PROBE_BASE+(.Lstory_map-.Lorigin)
+    mov ecx,16
+    repe cmpsb
+    jne .Lg_init_done
+    mov dword ptr [CAMPAIGN_PLAYING],1
+    jmp .Lg_init_enable_split
+.Lstory_map:
+    .asciz "sp_ny_manhattan"
+#else
+    jmp .Lg_init_done
+#endif
+.Lplayable_split:
+#if MENU_DATA_ADDRESS
+    cmp dword ptr [CAMPAIGN_PLAYING],1
+    jne .Llocal_specops_split
+    cmp dword ptr [CAMPAIGN_STATE+8],1
+    jne .Lother_mode
+#endif
+.Llocal_split:
+#if MENU_DATA_ADDRESS
+    cmp dword ptr [CAMPAIGN_PLAYING],1
+    jne .Llocal_specops_split
+    cmp byte ptr [0xa98aac],0
+    jne .Lother_mode
+    cmp dword ptr [0x9310f0],2
+    sete al
+    movzx eax,al
+    ret
+#else
+    jmp .Llocal_specops_split
+#endif
+#if MENU_DATA_ADDRESS
+    .org 0x2610,0xcc
+    mov eax,[esp+4]
+    cmp eax,[CAMPAIGN_STATE+12]
+    jne 1f
+    cmp dword ptr [CAMPAIGN_PLAYING],1
+    jne 1f
+    mov ecx,[eax+0x110]
+    cmp ecx,[CAMPAIGN_STATE+16]
+    jne 1f
+    cmp dword ptr [eax+0x1d4],0
+    jne 1f
+    ret
+1:  jmp .Lorigin + (0x5c4750 - PROBE_BASE)
+    # Only the overhead name renderer. Do not change profile names, saves,
+    # or any other user of the native controller name lookup.
+    .org 0x2648,0xcc
+    cmp dword ptr [CAMPAIGN_PLAYING],1
+    jne 1f
+    mov eax,[esp+4]
+    cmp eax,1
+    ja 1f
+    cmp dword ptr [CAMPAIGN_STATE+8],0
+    je 2f
+    shl eax,5
+    add eax,CAMPAIGN_STATE+36
+    ret
+2:  mov eax,CAMPAIGN_STATE+8
+    ret
+1:  jmp .Lorigin + (0x4fc8e0 - PROBE_BASE)
+    # Each original instruction pushes a format string. Preserve registers
+    # and EFLAGS while substituting the co-op save directory for this route.
+    .macro story_path offset, orig, alt
+    .org \offset, 0xcc
+    pushfd
+    cmp dword ptr [CAMPAIGN_STATE],2
+    je 1f
+    popfd
+    push eax
+    mov eax,\orig
+    jmp 2f
+1:  popfd
+    push eax
+    .byte 0xb8
+    .long PROBE_BASE+(\alt-.Lorigin)
+2:  xchg eax,[esp+4]
+    xchg eax,[esp]
+    ret
+    .endm
+    story_path 0x2680,0x853fb8,.Lstory_svg
+    story_path 0x26b0,0x867e0c,.Lstory_win
+    story_path 0x26e0,0x865074,.Lstory_jpg
+    story_path 0x2710,0x838988,.Lstory_file
+    story_path 0x2740,0x8669c0,.Lstory_dir
+    story_path 0x2770,0x843610,.Lstory_shot
+.Lstory_svg: .asciz "coop/%s.svg"
+.Lstory_win: .asciz "coop\\%s.svg"
+.Lstory_jpg: .asciz "coop/%s.jpg"
+.Lstory_file: .asciz "coop/%s"
+.Lstory_dir: .asciz "coop"
+.Lstory_shot: .asciz "screenshotJPEG savegame coop/%s"
+    .org 0x27f0,0xcc
+    jmp .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+#endif
 #endif
 #endif

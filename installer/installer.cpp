@@ -51,7 +51,6 @@ enum {
     ID_BTN_NEXT = 1002,
     ID_BTN_CANCEL = 1003,
     ID_COMBO_LANG = 1010,
-    ID_CHK_ALPHA = 1011,
     ID_EDIT_PATH = 1020,
     ID_BTN_BROWSE = 1021,
     ID_BTN_ADMIN = 1022,
@@ -136,14 +135,8 @@ static bool dir_exists(const wchar_t* path) {
 
 static bool can_write_dir(const wchar_t* dir) {
     if (!dir_exists(dir)) return false;
-    wchar_t probe[MAX_PATH * 2];
-    path_join(probe, MAX_PATH * 2, dir, L".mw3ss_write_test.tmp");
-    HANDLE h = CreateFileW(probe, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                           FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_TEMPORARY, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    CloseHandle(h);
-    DeleteFileW(probe);
-    return true;
+    wchar_t probe[MAX_PATH];
+    return GetTempFileNameW(dir, L"m3p", 0, probe) && DeleteFileW(probe);
 }
 
 static bool write_all_file(const wchar_t* path, const uint8_t* data, DWORD size) {
@@ -163,11 +156,22 @@ static bool write_all_file(const wchar_t* path, const uint8_t* data, DWORD size)
     return true;
 }
 
+static bool links_to(const wchar_t* path, const wchar_t* target);
+static const wchar_t alt_link_suffix[] = L" (1.0.0).lnk";
+
 // ============================================================================
 // Shortcut Creation via COM IShellLinkW (XP - Windows 11)
 // ============================================================================
 static bool create_shortcut(const wchar_t* lnk_path, const wchar_t* target_exe,
                             const wchar_t* args, const wchar_t* work_dir, const wchar_t* desc) {
+    wchar_t alternate[MAX_PATH * 2];
+    if (file_exists(lnk_path) && !links_to(lnk_path, target_exe)) {
+        wstr_copy(alternate, MAX_PATH * 2, lnk_path);
+        alternate[lstrlenW(alternate) - 4] = 0;
+        wstr_cat(alternate, MAX_PATH * 2, alt_link_suffix);
+        if (file_exists(alternate) && !links_to(alternate, target_exe)) return false;
+        lnk_path = alternate;
+    }
     IShellLinkW* psl = nullptr;
     HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
                                   IID_IShellLinkW, (void**)&psl);
@@ -197,20 +201,12 @@ static int check_mw3_folder(const wchar_t* dir) {
     // Returns: 0 = invalid/missing, 1 = partial, 2 = valid MW3 directory
     if (!dir || !dir[0] || !dir_exists(dir)) return 0;
     wchar_t p[MAX_PATH * 2];
-    int score = 0;
     path_join(p, MAX_PATH * 2, dir, L"iw5sp.exe");
-    if (file_exists(p)) score += 2;
+    if (!file_exists(p)) return 1;
     path_join(p, MAX_PATH * 2, dir, L"main");
-    if (dir_exists(p)) score += 2;
+    if (!dir_exists(p)) return 1;
     path_join(p, MAX_PATH * 2, dir, L"zone");
-    if (dir_exists(p)) score += 2;
-    path_join(p, MAX_PATH * 2, dir, L"mss32.dll");
-    if (file_exists(p)) score += 1;
-    path_join(p, MAX_PATH * 2, dir, L"binkw32.dll");
-    if (file_exists(p)) score += 1;
-    if (score >= 4) return 2;
-    if (score >= 1) return 1;
-    return 1; // Directory exists; allow user with warning
+    return dir_exists(p) ? 2 : 1;
 }
 
 static bool read_reg_str(HKEY root, const wchar_t* subkey, const wchar_t* value, wchar_t* out, DWORD cap) {
@@ -277,17 +273,14 @@ struct AppState {
     HFONT hFontBold;
     HFONT hFontTitle;
     HBRUSH hBrushHeader;
-    HBRUSH hBrushWarn;
     HBRUSH hBrushWhite;
 
     int lang_idx;
     int page; // 0=Welcome, 1=Folder, 2=Options, 3=Progress, 4=Finish
-    bool accepted_alpha;
     bool auto_detected;
     bool install_running;
     bool install_succeeded;
 
-    bool opt_replace_exe;
     bool opt_add_assets;
     bool opt_sc_game;
     bool opt_sc_desktop;
@@ -300,7 +293,7 @@ struct AppState {
     // Persistent controls
     HWND hBtnBack, hBtnNext, hBtnCancel;
     // Page 0
-    HWND hLblLang, hComboLang, hLblWelHead, hLblWelBody, hBoxAlpha, hLblAlphaBody, hChkAlpha;
+    HWND hLblLang, hComboLang, hLblWelHead, hLblWelBody, hBoxRelease, hLblReleaseBody;
     // Page 1
     HWND hLblDirHead, hLblDirDesc, hLblDir, hEditPath, hBtnBrowse, hLblDirStatus, hBtnAdmin;
     // Page 2
@@ -338,8 +331,10 @@ static bool register_uninstaller(const wchar_t* target_dir, const wchar_t* unins
     if (RegCreateKeyExW(HKEY_CURRENT_USER, sub, 0, nullptr, 0, KEY_WRITE, nullptr, &hkey, nullptr) != ERROR_SUCCESS) {
         return false;
     }
+    bool ok = true;
     auto set_sz = [&](const wchar_t* name, const wchar_t* val) {
-        RegSetValueExW(hkey, name, 0, REG_SZ, (const BYTE*)val, (DWORD)((lstrlenW(val) + 1) * sizeof(wchar_t)));
+        ok &= RegSetValueExW(hkey, name, 0, REG_SZ, (const BYTE*)val,
+                             (DWORD)((lstrlenW(val) + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
     };
     wchar_t cmd[MAX_PATH * 3];
     wstr_copy(cmd, MAX_PATH * 3, L"\"");
@@ -348,8 +343,8 @@ static bool register_uninstaller(const wchar_t* target_dir, const wchar_t* unins
     wstr_cat(cmd, MAX_PATH * 3, target_dir);
     wstr_cat(cmd, MAX_PATH * 3, L"\"");
 
-    set_sz(L"DisplayName", L"MW3 Native Split Screen (v0.2.1)");
-    set_sz(L"DisplayVersion", L"0.2.1");
+    set_sz(L"DisplayName", L"MW3 Native Split Screen 1.0.0");
+    set_sz(L"DisplayVersion", L"1.0.0");
     set_sz(L"Publisher", L"MW3 Native Split Screen Project");
     set_sz(L"InstallLocation", target_dir);
     set_sz(L"UninstallString", cmd);
@@ -358,7 +353,7 @@ static bool register_uninstaller(const wchar_t* target_dir, const wchar_t* unins
     RegSetValueExW(hkey, L"NoModify", 0, REG_DWORD, (const BYTE*)&one, sizeof(one));
     RegSetValueExW(hkey, L"NoRepair", 0, REG_DWORD, (const BYTE*)&one, sizeof(one));
     RegCloseKey(hkey);
-    return true;
+    return ok;
 }
 
 // Both writes are staged on the destination volume. A backup is published
@@ -386,69 +381,20 @@ static bool read_stock(const wchar_t* path, uint8_t* buffer, const PayloadHeader
     return mem_eq(hash, header.stock_sha256, sizeof(hash));
 }
 
-static bool install_delta(HWND window, const wchar_t* target, const wchar_t* backup_dir) {
-    HRSRC resource = FindResourceW(g_app.hInst, MAKEINTRESOURCEW(RES_PAYLOAD_ID), RT_RCDATA);
-    if (!resource) return false;
-    const DWORD size = SizeofResource(g_app.hInst, resource);
-    const auto* bytes = static_cast<const uint8_t*>(LockResource(LoadResource(g_app.hInst, resource)));
-    if (!bytes || size <= sizeof(PayloadHeader)) return false;
-    const auto& header = *reinterpret_cast<const PayloadHeader*>(bytes);
-    if (header.magic != PAYLOAD_MAGIC || header.version != 2 || !header.stock_size ||
-        header.patched_size < header.stock_size) return false;
-    auto* stock = static_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), 0, header.stock_size));
-    auto* result = static_cast<uint8_t*>(HeapAlloc(GetProcessHeap(), 0, header.patched_size));
-    wchar_t dest[MAX_PATH * 2], backup[MAX_PATH * 2];
-    path_join(dest, MAX_PATH * 2, target, L"iw5sp.exe");
-    path_join(backup, MAX_PATH * 2, backup_dir, L"iw5sp.exe");
-    bool have_backup = file_exists(backup);
-    size_t count = 0;
-    bool ok = stock && result && read_stock(have_backup ? backup : dest, stock, header) &&
-              inflate_raw(bytes + sizeof(header), size - sizeof(header), result, header.patched_size, &count) &&
-              count == header.patched_size;
-    if (ok) {
-        for (DWORD i = 0; i < header.stock_size; ++i) result[i] ^= stock[i];
-        uint8_t hash[32];
-        sha256_compute(result, count, hash);
-        ok = mem_eq(hash, header.patched_sha256, sizeof(hash));
-    }
-    if (ok) {
-        post_log(window, L().log_verify_ok);
-        ok = have_backup || publish_bytes(backup_dir, backup, stock, header.stock_size, false);
-        if (ok) {
-            post_log(window, have_backup ? L().log_backup_keep : L().log_backup_ok);
-            ok = publish_bytes(target, dest, result, header.patched_size, true);
-        }
-    }
-    if (result) HeapFree(GetProcessHeap(), 0, result);
-    if (stock) HeapFree(GetProcessHeap(), 0, stock);
-    return ok;
-}
+#include "bundle.hpp"
 
-static bool perform_install(HWND hWnd, const wchar_t* target_dir, bool replace_exe, bool restore_assets,
-                            bool sc_game, bool sc_desktop, bool reg_uninst) {
+static bool perform_install(HWND hWnd, const wchar_t* target_dir, bool restore_assets,
+                            bool sc_game, bool sc_desktop, bool reg_uninst, bool local = false) {
     const LangStrings& tr = L();
     post_log(hWnd, tr.log_start);
     post_prog(hWnd, 5);
-    wchar_t backup_dir[MAX_PATH * 2];
-    path_join(backup_dir, MAX_PATH * 2, target_dir, L"mw3_splitscreen_backup");
-    if (!dir_exists(target_dir) || (!dir_exists(backup_dir) && !CreateDirectoryW(backup_dir, nullptr))) {
-        post_log(hWnd, tr.log_error);
+    wchar_t backup_dir[MAX_PATH];
+    if (lstrlenW(target_dir) > MAX_PATH - 64 || check_mw3_folder(target_dir) != 2) {
+        post_log(hWnd, tr.status_invalid);
         return false;
     }
-    if (restore_assets) {
-        const wchar_t* assets[] = {L"splash.bmp", L"logo.bmp"};
-        for (const wchar_t* name : assets) {
-            wchar_t dest[MAX_PATH * 2], backup[MAX_PATH * 2];
-            path_join(dest, MAX_PATH * 2, target_dir, name);
-            path_join(backup, MAX_PATH * 2, backup_dir, name);
-            if (!file_exists(dest) && !CopyFileW(backup, dest, TRUE)) {
-                post_log(hWnd, name);
-                post_log(hWnd, tr.log_error);
-                return false;
-            }
-        }
-    }
-    if (replace_exe && !install_delta(hWnd, target_dir, backup_dir)) {
+    path_join(backup_dir, MAX_PATH, target_dir, backup_name);
+    if (!install_files(hWnd, target_dir, backup_dir, restore_assets, reg_uninst)) {
         post_log(hWnd, tr.log_error);
         return false;
     }
@@ -459,12 +405,13 @@ static bool perform_install(HWND hWnd, const wchar_t* target_dir, bool replace_e
     path_join(iw5_exe, MAX_PATH * 2, target_dir, L"iw5sp.exe");
 
     CoInitialize(nullptr);
+    bool shortcuts_ok = true;
     if (sc_game) {
         wchar_t sc1[MAX_PATH * 2], sc2[MAX_PATH * 2];
         wstr_copy(sc1, MAX_PATH * 2, target_dir); wstr_cat(sc1, MAX_PATH * 2, L"\\"); wstr_cat(sc1, MAX_PATH * 2, tr.sc_menu_name); wstr_cat(sc1, MAX_PATH * 2, L".lnk");
         wstr_copy(sc2, MAX_PATH * 2, target_dir); wstr_cat(sc2, MAX_PATH * 2, L"\\"); wstr_cat(sc2, MAX_PATH * 2, tr.sc_direct_name); wstr_cat(sc2, MAX_PATH * 2, L".lnk");
-        create_shortcut(sc1, iw5_exe, MENU_ARGS, target_dir, tr.sc_menu_name);
-        create_shortcut(sc2, iw5_exe, RESISTANCE_ARGS, target_dir, tr.sc_direct_name);
+        shortcuts_ok &= create_shortcut(sc1, iw5_exe, MENU_ARGS, target_dir, tr.sc_menu_name);
+        shortcuts_ok &= create_shortcut(sc2, iw5_exe, RESISTANCE_ARGS, target_dir, tr.sc_direct_name);
     }
     if (sc_desktop) {
         wchar_t desktop[MAX_PATH] = {0};
@@ -472,81 +419,58 @@ static bool perform_install(HWND hWnd, const wchar_t* target_dir, bool replace_e
             wchar_t sc1[MAX_PATH * 2], sc2[MAX_PATH * 2];
             wstr_copy(sc1, MAX_PATH * 2, desktop); wstr_cat(sc1, MAX_PATH * 2, L"\\"); wstr_cat(sc1, MAX_PATH * 2, tr.sc_menu_name); wstr_cat(sc1, MAX_PATH * 2, L".lnk");
             wstr_copy(sc2, MAX_PATH * 2, desktop); wstr_cat(sc2, MAX_PATH * 2, L"\\"); wstr_cat(sc2, MAX_PATH * 2, tr.sc_direct_name); wstr_cat(sc2, MAX_PATH * 2, L".lnk");
-            create_shortcut(sc1, iw5_exe, MENU_ARGS, target_dir, tr.sc_menu_name);
-            create_shortcut(sc2, iw5_exe, RESISTANCE_ARGS, target_dir, tr.sc_direct_name);
-        }
+            shortcuts_ok &= create_shortcut(sc1, iw5_exe, MENU_ARGS, target_dir, tr.sc_menu_name);
+            shortcuts_ok &= create_shortcut(sc2, iw5_exe, RESISTANCE_ARGS, target_dir, tr.sc_direct_name);
+        } else shortcuts_ok = false;
     }
-    if (sc_game || sc_desktop) post_log(hWnd, tr.log_shortcuts_ok);
+    if (sc_game || sc_desktop) post_log(hWnd, shortcuts_ok ? tr.log_shortcuts_ok : tr.log_error);
     post_prog(hWnd, 85);
 
-    // Copy self as uninstaller & register in Add/Remove Programs
-    if (reg_uninst) {
-        wchar_t self_exe[MAX_PATH * 2] = {0};
-        GetModuleFileNameW(nullptr, self_exe, MAX_PATH * 2);
-        wchar_t uninst_exe[MAX_PATH * 2];
-        path_join(uninst_exe, MAX_PATH * 2, target_dir, L"MW3_SplitScreen_Uninstall.exe");
-        if (lstrcmpiW(self_exe, uninst_exe) != 0) {
-            CopyFileW(self_exe, uninst_exe, FALSE);
+    if (reg_uninst && !local) {
+        wchar_t uninst_exe[MAX_PATH];
+        path_join(uninst_exe, MAX_PATH, target_dir, uninstaller);
+        if (!register_uninstaller(target_dir, uninst_exe)) {
+            post_log(hWnd, tr.log_error);
+            CoUninitialize();
+            return false;
         }
-        register_uninstaller(target_dir, uninst_exe);
         post_log(hWnd, tr.log_uninst_ok);
     }
     CoUninitialize();
 
     post_prog(hWnd, 100);
-    post_log(hWnd, tr.log_done);
-    return true;
+    if (shortcuts_ok) post_log(hWnd, tr.log_done);
+    return shortcuts_ok;
 }
 
-static bool perform_uninstall(const wchar_t* target_dir, bool silent) {
+static bool perform_uninstall(const wchar_t* target_dir, bool silent, bool local) {
     const LangStrings& tr = L();
-    if (!silent) {
-        if (MessageBoxW(nullptr, tr.msg_uninst_confirm, tr.app_title, MB_YESNO | MB_ICONQUESTION) != IDYES) {
-            return false;
-        }
+    if (!silent && MessageBoxW(nullptr, tr.msg_uninst_confirm, tr.app_title,
+                               MB_YESNO | MB_ICONQUESTION) != IDYES) return false;
+    if (!restore_files(target_dir)) {
+        if (!silent) MessageBoxW(nullptr, tr.msg_uninst_no_backup, tr.app_title, MB_OK | MB_ICONERROR);
+        return false;
     }
-    wchar_t backup_dir[MAX_PATH * 2];
-    path_join(backup_dir, MAX_PATH * 2, target_dir, L"mw3_splitscreen_backup");
-
-    static const wchar_t* files[] = { L"iw5sp.exe", L"splash.bmp", L"logo.bmp" };
-    bool restored_any = false;
-    for (int i = 0; i < 3; ++i) {
-        wchar_t bak[MAX_PATH * 2], dst[MAX_PATH * 2];
-        path_join(bak, MAX_PATH * 2, backup_dir, files[i]);
-        path_join(dst, MAX_PATH * 2, target_dir, files[i]);
-        if (file_exists(bak)) {
-            SetFileAttributesW(dst, FILE_ATTRIBUTE_NORMAL);
-            if (CopyFileW(bak, dst, FALSE)) {
-                DeleteFileW(bak);
-                restored_any = true;
-            }
-        }
+    CoInitialize(nullptr);
+    wchar_t game[MAX_PATH];
+    path_join(game, MAX_PATH, target_dir, game_name);
+    remove_links(target_dir, game);
+    if (!local) {
+        wchar_t desktop[MAX_PATH] = {};
+        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktop)))
+            remove_links(desktop, game);
+        const wchar_t* key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MW3NativeSplitScreen";
+        wchar_t registered[MAX_PATH] = {};
+        if (read_reg_str(HKEY_CURRENT_USER, key, L"InstallLocation", registered, MAX_PATH) &&
+            same_location(registered, target_dir)) RegDeleteKeyW(HKEY_CURRENT_USER, key);
     }
-    RemoveDirectoryW(backup_dir);
-
-    // Remove shortcuts created in any language
-    wchar_t desktop[MAX_PATH] = {0};
-    bool has_desk = SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desktop));
-    for (int li = 0; li < LANG_COUNT; ++li) {
-        wchar_t p[MAX_PATH * 2];
-        wstr_copy(p, MAX_PATH * 2, target_dir); wstr_cat(p, MAX_PATH * 2, L"\\"); wstr_cat(p, MAX_PATH * 2, g_langs[li].sc_menu_name); wstr_cat(p, MAX_PATH * 2, L".lnk"); DeleteFileW(p);
-        wstr_copy(p, MAX_PATH * 2, target_dir); wstr_cat(p, MAX_PATH * 2, L"\\"); wstr_cat(p, MAX_PATH * 2, g_langs[li].sc_direct_name); wstr_cat(p, MAX_PATH * 2, L".lnk"); DeleteFileW(p);
-        if (has_desk) {
-            wstr_copy(p, MAX_PATH * 2, desktop); wstr_cat(p, MAX_PATH * 2, L"\\"); wstr_cat(p, MAX_PATH * 2, g_langs[li].sc_menu_name); wstr_cat(p, MAX_PATH * 2, L".lnk"); DeleteFileW(p);
-            wstr_copy(p, MAX_PATH * 2, desktop); wstr_cat(p, MAX_PATH * 2, L"\\"); wstr_cat(p, MAX_PATH * 2, g_langs[li].sc_direct_name); wstr_cat(p, MAX_PATH * 2, L".lnk"); DeleteFileW(p);
-        }
-    }
-
-    RegDeleteKeyW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MW3NativeSplitScreen");
-    if (!silent) {
-        MessageBoxW(nullptr, restored_any ? tr.msg_uninst_done : tr.msg_uninst_no_backup,
-                    tr.app_title, MB_OK | MB_ICONINFORMATION);
-    }
+    CoUninitialize();
+    if (!silent) MessageBoxW(nullptr, tr.msg_uninst_done, tr.app_title, MB_OK | MB_ICONINFORMATION);
     return true;
 }
 
 static DWORD WINAPI install_thread_proc(LPVOID) {
-    bool ok = perform_install(g_app.hWnd, g_app.target_dir, g_app.opt_replace_exe, g_app.opt_add_assets,
+    bool ok = perform_install(g_app.hWnd, g_app.target_dir, g_app.opt_add_assets,
                               g_app.opt_sc_game, g_app.opt_sc_desktop, g_app.opt_register_uninst);
     PostMessageW(g_app.hWnd, WM_APP_DONE, ok ? 1 : 0, 0);
     return 0;
@@ -581,7 +505,7 @@ static void update_folder_status() {
         show_ctrl(g_app.hBtnAdmin, false);
     }
     if (g_app.page == 1) {
-        EnableWindow(g_app.hBtnNext, g_app.target_dir[0] != 0);
+        EnableWindow(g_app.hBtnNext, st == 2);
     }
 }
 
@@ -599,9 +523,8 @@ static void apply_language_texts() {
     SetWindowTextW(g_app.hLblLang, tr.lbl_language);
     SetWindowTextW(g_app.hLblWelHead, tr.welcome_heading);
     SetWindowTextW(g_app.hLblWelBody, tr.welcome_body);
-    SetWindowTextW(g_app.hBoxAlpha, tr.alpha_box_title);
-    SetWindowTextW(g_app.hLblAlphaBody, tr.alpha_warning_body);
-    SetWindowTextW(g_app.hChkAlpha, tr.chk_accept_alpha);
+    SetWindowTextW(g_app.hBoxRelease, tr.release_title);
+    SetWindowTextW(g_app.hLblReleaseBody, tr.release_body);
 
     // Page 1
     SetWindowTextW(g_app.hLblDirHead, tr.folder_heading);
@@ -643,9 +566,8 @@ static void switch_page(int p) {
     show_ctrl(g_app.hComboLang, p == 0);
     show_ctrl(g_app.hLblWelHead, p == 0);
     show_ctrl(g_app.hLblWelBody, p == 0);
-    show_ctrl(g_app.hBoxAlpha, p == 0);
-    show_ctrl(g_app.hLblAlphaBody, p == 0);
-    show_ctrl(g_app.hChkAlpha, p == 0);
+    show_ctrl(g_app.hBoxRelease, p == 0);
+    show_ctrl(g_app.hLblReleaseBody, p == 0);
     // Page 1
     show_ctrl(g_app.hLblDirHead, p == 1);
     show_ctrl(g_app.hLblDirDesc, p == 1);
@@ -679,7 +601,7 @@ static void switch_page(int p) {
     // Navigation button states
     EnableWindow(g_app.hBtnBack, p == 1 || p == 2);
     EnableWindow(g_app.hBtnCancel, p < 3);
-    if (p == 0) EnableWindow(g_app.hBtnNext, g_app.accepted_alpha);
+    if (p == 0) EnableWindow(g_app.hBtnNext, TRUE);
     else if (p == 1) update_folder_status();
     else if (p == 2) EnableWindow(g_app.hBtnNext, TRUE);
     else if (p == 3) EnableWindow(g_app.hBtnNext, FALSE);
@@ -745,7 +667,6 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
         g_app.hFontBold = CreateFontW(-13, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, face);
         g_app.hFontTitle = CreateFontW(-20, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, face);
         g_app.hBrushHeader = CreateSolidBrush(RGB(22, 34, 48));
-        g_app.hBrushWarn = CreateSolidBrush(RGB(255, 246, 224));
         g_app.hBrushWhite = CreateSolidBrush(RGB(255, 255, 255));
 
         auto mk = [&](const wchar_t* cls, DWORD style, DWORD ex, int x, int y, int w, int h, int id) -> HWND {
@@ -759,7 +680,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
         g_app.hBtnNext = mk(L"BUTTON", BS_DEFPUSHBUTTON | WS_VISIBLE, 0, 395, 416, 110, 28, ID_BTN_NEXT);
         g_app.hBtnCancel = mk(L"BUTTON", BS_PUSHBUTTON | WS_VISIBLE, 0, 515, 416, 85, 28, ID_BTN_CANCEL);
 
-        // Page 0: Welcome + 12-Language Selector + Primitive Warning
+        // Page 0: Welcome + 12-Language Selector + Release information
         g_app.hLblLang = mk(L"STATIC", SS_LEFT, 0, 24, 82, 200, 22, 0);
         g_app.hComboLang = mk(L"COMBOBOX", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 0, 230, 78, 220, 260, ID_COMBO_LANG);
         for (int i = 0; i < LANG_COUNT; ++i) {
@@ -770,10 +691,9 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
         g_app.hLblWelHead = mk(L"STATIC", SS_LEFT, 0, 24, 118, 572, 24, 0);
         set_ctrl_font(g_app.hLblWelHead, g_app.hFontBold);
         g_app.hLblWelBody = mk(L"STATIC", SS_LEFT, 0, 24, 146, 572, 62, 0);
-        g_app.hBoxAlpha = mk(L"BUTTON", BS_GROUPBOX, 0, 24, 214, 572, 134, 0);
-        set_ctrl_font(g_app.hBoxAlpha, g_app.hFontBold);
-        g_app.hLblAlphaBody = mk(L"STATIC", SS_LEFT, 0, 38, 238, 544, 100, 0);
-        g_app.hChkAlpha = mk(L"BUTTON", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 24, 360, 572, 26, ID_CHK_ALPHA);
+        g_app.hBoxRelease = mk(L"BUTTON", BS_GROUPBOX, 0, 24, 214, 572, 134, 0);
+        set_ctrl_font(g_app.hBoxRelease, g_app.hFontBold);
+        g_app.hLblReleaseBody = mk(L"STATIC", SS_LEFT, 0, 38, 238, 544, 100, 0);
 
         // Page 1: Folder selection
         g_app.hLblDirHead = mk(L"STATIC", SS_LEFT, 0, 24, 86, 572, 24, 0);
@@ -799,6 +719,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
         g_app.hLblOptNote = mk(L"STATIC", SS_LEFT, 0, 24, 322, 572, 56, 0);
 
         SendMessageW(g_app.hOptExe, BM_SETCHECK, BST_CHECKED, 0);
+        EnableWindow(g_app.hOptExe, FALSE);
         SendMessageW(g_app.hOptAssets, BM_SETCHECK, BST_CHECKED, 0);
         SendMessageW(g_app.hOptScGame, BM_SETCHECK, BST_CHECKED, 0);
         SendMessageW(g_app.hOptScDesk, BM_SETCHECK, BST_CHECKED, 0);
@@ -822,7 +743,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
         g_app.hLblCtrlBody = mk(L"STATIC", SS_LEFT, 0, 38, 190, 544, 108, 0);
         g_app.hChkDirect = mk(L"BUTTON", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 24, 320, 572, 24, ID_CHK_LAUNCH_DIRECT);
         g_app.hChkMenu = mk(L"BUTTON", BS_AUTOCHECKBOX | WS_TABSTOP, 0, 24, 350, 572, 24, ID_CHK_LAUNCH_MENU);
-        SendMessageW(g_app.hChkDirect, BM_SETCHECK, BST_CHECKED, 0);
+        SendMessageW(g_app.hChkMenu, BM_SETCHECK, BST_CHECKED, 0);
 
         switch_page(0);
         return 0;
@@ -856,8 +777,8 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_CTLCOLORSTATIC: {
         HDC hdc = (HDC)wParam;
         HWND ctrl = (HWND)lParam;
-        if (ctrl == g_app.hLblAlphaBody) {
-            SetTextColor(hdc, RGB(130, 52, 0));
+        if (ctrl == g_app.hLblReleaseBody) {
+            SetTextColor(hdc, RGB(34, 62, 53));
             SetBkMode(hdc, TRANSPARENT);
             return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
         }
@@ -873,9 +794,6 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
                 g_app.lang_idx = sel;
                 apply_language_texts();
             }
-        } else if (id == ID_CHK_ALPHA && code == BN_CLICKED) {
-            g_app.accepted_alpha = (SendMessageW(g_app.hChkAlpha, BM_GETCHECK, 0, 0) == BST_CHECKED);
-            EnableWindow(g_app.hBtnNext, g_app.accepted_alpha);
         } else if (id == ID_EDIT_PATH && code == EN_CHANGE) {
             g_app.auto_detected = false;
             update_folder_status();
@@ -892,18 +810,14 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
                 SendMessageW(g_app.hChkDirect, BM_SETCHECK, BST_UNCHECKED, 0);
             }
         } else if (id == ID_BTN_BACK) {
-            if (g_app.page > 0 && g_app.page < 3) switch_page(g_app.page - 1);
+            if (g_app.page > 0 && g_app.page <= 3 && !g_app.install_running) switch_page(g_app.page - 1);
         } else if (id == ID_BTN_NEXT) {
             if (g_app.page == 0) {
                 switch_page(1);
             } else if (g_app.page == 1) {
                 GetWindowTextW(g_app.hEditPath, g_app.target_dir, MAX_PATH * 2);
                 int st = check_mw3_folder(g_app.target_dir);
-                if (st < 2) {
-                    if (MessageBoxW(hWnd, L().msg_not_mw3_confirm, L().app_title, MB_YESNO | MB_ICONWARNING) != IDYES) {
-                        return 0;
-                    }
-                }
+                if (st < 2) return 0;
                 if (dir_exists(g_app.target_dir) && !can_write_dir(g_app.target_dir)) {
                     if (MessageBoxW(hWnd, L().msg_need_admin_prompt, L().app_title, MB_YESNO | MB_ICONWARNING) == IDYES) {
                         relaunch_as_admin();
@@ -912,7 +826,6 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
                 }
                 switch_page(2);
             } else if (g_app.page == 2) {
-                g_app.opt_replace_exe = (SendMessageW(g_app.hOptExe, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 g_app.opt_add_assets = (SendMessageW(g_app.hOptAssets, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 g_app.opt_sc_game = (SendMessageW(g_app.hOptScGame, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 g_app.opt_sc_desktop = (SendMessageW(g_app.hOptScDesk, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -923,6 +836,7 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
                 switch_page(3);
                 HANDLE hThread = CreateThread(nullptr, 0, install_thread_proc, nullptr, 0, nullptr);
                 if (hThread) CloseHandle(hThread);
+                else PostMessageW(hWnd, WM_APP_DONE, 0, 0);
             } else if (g_app.page == 4) {
                 bool launch_direct = (SendMessageW(g_app.hChkDirect, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 bool launch_menu = (SendMessageW(g_app.hChkMenu, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -976,7 +890,6 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (g_app.hFontBold) DeleteObject(g_app.hFontBold);
         if (g_app.hFontTitle) DeleteObject(g_app.hFontTitle);
         if (g_app.hBrushHeader) DeleteObject(g_app.hBrushHeader);
-        if (g_app.hBrushWarn) DeleteObject(g_app.hBrushWarn);
         if (g_app.hBrushWhite) DeleteObject(g_app.hBrushWhite);
         PostQuitMessage(0);
         return 0;
@@ -991,19 +904,22 @@ extern "C" void __stdcall WinMainCRTStartup() {
     mw3_memset(&g_app, 0, sizeof(g_app));
     g_app.hInst = GetModuleHandleW(nullptr);
     g_app.lang_idx = detect_default_lang(GetUserDefaultUILanguage());
-    g_app.opt_replace_exe = true;
     g_app.opt_add_assets = true;
     g_app.opt_sc_game = true;
     g_app.opt_sc_desktop = true;
     g_app.opt_register_uninst = true;
 
+    bool local = false;
     bool silent = false;
     bool uninstall_mode = false;
     bool has_cli_dir = false;
 
     wchar_t self_exe[MAX_PATH * 2] = {0};
     GetModuleFileNameW(nullptr, self_exe, MAX_PATH * 2);
-    if (wstr_icontains(self_exe, L"Uninstall")) {
+    const wchar_t* filename = self_exe;
+    for (const auto* p = self_exe; *p; ++p)
+        if (*p == L'\\' || *p == L'/') filename = p + 1;
+    if (!lstrcmpiW(filename, uninstaller)) {
         uninstall_mode = true;
         path_dirname(g_app.target_dir, MAX_PATH * 2, self_exe);
         has_cli_dir = true;
@@ -1015,6 +931,8 @@ extern "C" void __stdcall WinMainCRTStartup() {
         for (int i = 1; i < argc; ++i) {
             if (lstrcmpiW(argv[i], L"/S") == 0 || lstrcmpiW(argv[i], L"--silent") == 0) {
                 silent = true;
+            } else if (lstrcmpiW(argv[i], L"/LOCAL") == 0) {
+                local = true;
             } else if (lstrcmpiW(argv[i], L"/UNINSTALL") == 0 || lstrcmpiW(argv[i], L"--uninstall") == 0) {
                 uninstall_mode = true;
             } else if ((argv[i][0] == L'/' || argv[i][0] == L'-') &&
@@ -1031,16 +949,29 @@ extern "C" void __stdcall WinMainCRTStartup() {
         LocalFree(argv);
     }
 
+    if (local && (!has_cli_dir || !silent)) ExitProcess(1);
     if (uninstall_mode) {
         if (!has_cli_dir) path_dirname(g_app.target_dir, MAX_PATH * 2, self_exe);
-        bool ok = perform_uninstall(g_app.target_dir, silent);
+        if (!silent && !IsUserAnAdmin() && dir_exists(g_app.target_dir) && !can_write_dir(g_app.target_dir)) {
+            if (MessageBoxW(nullptr, L().msg_need_admin_prompt, L().app_title,
+                            MB_YESNO | MB_ICONQUESTION) != IDYES) ExitProcess(1);
+            wchar_t args[MAX_PATH * 3];
+            wstr_copy(args, MAX_PATH * 3, L"/UNINSTALL /LANG=");
+            wstr_cat(args, MAX_PATH * 3, L().code);
+            wstr_cat(args, MAX_PATH * 3, L" /D=\"");
+            wstr_cat(args, MAX_PATH * 3, g_app.target_dir);
+            wstr_cat(args, MAX_PATH * 3, L"\"");
+            auto result = ShellExecuteW(nullptr, L"runas", self_exe, args, nullptr, SW_SHOWNORMAL);
+            ExitProcess((INT_PTR)result > 32 ? 0 : 1);
+        }
+        bool ok = perform_uninstall(g_app.target_dir, silent, local);
         ExitProcess(ok ? 0 : 1);
     }
 
     if (silent) {
         if (!has_cli_dir) autodetect_mw3_path(g_app.target_dir, MAX_PATH * 2);
         bool ok = g_app.target_dir[0] != 0 &&
-                  perform_install(nullptr, g_app.target_dir, true, true, true, false, true);
+                  perform_install(nullptr, g_app.target_dir, true, true, false, true, local);
         ExitProcess(ok ? 0 : 1);
     }
 

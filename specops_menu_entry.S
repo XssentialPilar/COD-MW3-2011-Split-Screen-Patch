@@ -71,4 +71,76 @@ specops_join_frame:
     jmp split_receive_ui
 .org 0xf0, 0xcc
     jmp split_dispatch_ui
+.org 0x100, 0xcc
+    jmp split_draw_menu_for_view
+.org 0x110, 0xcc
+    jmp split_read_player_data
+.org 0x120, 0xcc
+    # 64E6BC leaves the logical seat behind the physical controller argument.
+    jmp split_seed_player_data
+.org 0x130, 0xcc
+    # 617D10 indexes the statement's generation, frame and cached result
+    # at +10, +20 and +30. Both PC interfaces pass physical index zero.
+    mov edi, [esp+0x128]
+    test edi, edi
+    jnz .Lcache
+    call split_guest_expression
+    mov edi, eax
+.Lcache:
+    jmp original_cache_body
+.org 0x150, 0xcc
+    # From here on the evaluator needs the original physical UI index.
+    mov edi, [esp+0x128]
+    mov ecx, [esp+0x130]
+    jmp original_eval_body
+.org 0x170, 0xcc
+    jmp split_integer_local
+.org 0x180, 0xcc
+    jmp split_paint_armory
+.org 0x190, 0xcc
+    jmp split_hud_binding
+.org 0x1a0, 0xcc
+    # Native low-ammo painter passes the current cg in ESI. Ignore the
+    # pending selection while measuring the committed magazine.
+    cmp byte ptr [0xa98aac],0
+    jne 1f
+    cmp dword ptr [0x9310f0],2
+    jne 1f
+    mov eax,[esi+0x15e20]
+    ret
+1:  jmp original_hud_selection
+.org 0x1c0, 0xcc
+    jmp split_prompt_fx
+.org 0x1d0, 0xcc
+    jmp split_prompt_plain
+.org 0x1e0, 0xcc
+    jmp split_prompt_ui
+.org 0x1f0, 0xcc
+    jmp split_prompt_cursor
+.org 0x200, 0xcc
+    jmp split_notify_key
+.org 0x210, 0xcc
+    jmp split_cycle_key
+.org 0x220, 0xcc
+    jmp split_mouse_event
+.org 0x230, 0xcc
+    jmp split_keyboard_event
+.org 0x240, 0xcc
+    jmp split_physical_ui
+.org 0x250, 0xcc
+    jmp split_action_down
+.org 0x260, 0xcc
+    jmp split_action_up
 #endif
+
+.section .rodata,"a"
+.balign 16
+.global xbox_tiles
+xbox_tiles:
+    .incbin XBOX_TILES
+.global ps_tiles
+ps_tiles:
+    .incbin PS_TILES
+.global ps_names
+ps_names:
+    .incbin PS_NAMES

@@ -21,3 +21,12 @@ __pycache__/
 * lab/
 * verification/
 mw3_splitscreen_backup/
+dist/
+staging/
+pads/bin/
+Media Nexus/
+Referencia Special Ops Xbox 360/
+!assets/xbox/*.png
+!assets/playstation/*.png
+!assets/xbox/HD/*.png
+!assets/playstation/HD/*.png

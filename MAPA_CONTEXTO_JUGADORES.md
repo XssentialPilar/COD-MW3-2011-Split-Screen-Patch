@@ -42,7 +42,19 @@ El motor aplica el aturdimiento en `42C3AE–42C409`, antes de elegir la vista p
 
 ## Orden de paneles, desconexión y guardado de Special Ops
 
-La inserción nativa en `61A930` ordena la pila por el byte de `menuData + D0`. Las instrucciones en `61A979` y `61A97F` comparan los dos paneles. La copia anterior tenía exactamente `D0` bytes. En el gestor de perfiles, el byte siguiente pertenecía al siguiente puntero del área de menús. El perfil quedó debajo de Operaciones especiales. Con la copia de `D4` bytes el perfil recuperó la prioridad 180 de su plantilla y el menú de fondo conservó 64. Se compararon las 13 copias con las plantillas cargadas. Al ejecutar las acciones de los botones en orden se llegó a `so_survival_mp_paris` con dos clientes y J2 en estado 4.
+La pila de menús ordena los paneles por el byte de prioridad de `menuData + D0`. Se copian `D4` bytes para incluirlo. La antigua sala intermedia tenía prioridad 180 y quedaba encima del selector de mapas con prioridad 64. La sala intermedia y el gestor de entrada se retiraron. El perfil activo se usa directamente. X abre el selector opcional sobre el registro.
+
+El 12/12/2026 se comprobaron las prioridades de los 24 menús locales y la ruta desde el registro hasta Resistance. Supervivencia y Misiones abren la elección de contenido sobre el selector de modo. La sala usa la prioridad de `coop_lobby`. Los dos clientes llegaron al estado 6 con la captura de entrada de la interfaz desactivada. La opción `--menus-pid` de `test_split_runtime.py` inspecciona las 16 acciones de Supervivencia y las 48 de Misiones, los retornos y la geometría de las capturas 06, 07 y 09. La prueba de partida se realizó en Resistance.
+
+`split_menu_prompts.hpp` conserva las áreas de clic y cambia las indicaciones en cada grupo. La actividad física de navegación se lee en `GuestInput + 236`. Mover el ratón o usar el teclado recupera las teclas de J1. La asignación y conexión de J2 se comprueban por separado. `test_prompt_routing` reproduce en Unicorn una copia de las estructuras de los menús y comprueba sus 31 grupos sin enviar entradas a la partida.
+
+En el registro, los nombres de las teclas comienzan en x = 37 y las acciones terminan en x = 28, en coordenadas virtuales relativas al centro. Los botones de mando conservan su centrado. El texto largo «RETROCESO» crece hacia la derecha.
+
+## Perfil de la pausa
+
+`split_pause.hpp` conserva en `SPLIT_MENU_OWNER + 0x20` el jugador que abrió `pausedmenu`. Esc corresponde a J1 e Intro del teclado numérico a J2 cuando usa el teclado. Start u Options del mando asignado a J2 también registra su solicitud. La solicitud caduca al segundo si no se abre la pausa. Al entrar en un submenú se conserva el perfil hasta reanudar o abandonar la partida.
+
+`test_pause_profile` comprueba las dos lecturas de estadísticas, la caché de expresiones, las dos llamadas de dibujo de la interfaz, el retorno desde Opciones y la limpieza al reanudar. Los HUD conservan su propio perfil durante la partida.
 
 En una partida de diagnóstico se simuló la desconexión del mando con Círculo pulsado. Entre los tiempos de servidor 9900 y 10750 ms hubo 11 muestras. J1 se desplazó 18,26 unidades y J2 permaneció en su posición con ejes y botones a cero. Después de reconectar se observaron el disparo y la recarga en los comandos de J2. La prueba x86 incluye además la pérdida de foco y dos dispositivos WinMM conectados a la vez.
 
@@ -71,3 +83,90 @@ El limitador de `458655` recibe dos pasadas por imagen compuesta durante la part
 | Percentil 95 del intervalo con el mismo límite | 34,2 ms en ambas vistas | 17,8 ms en J1 y 18,0 ms en J2 |
 
 La comparación usó el mismo guion de entrada entre los segundos 6,5 y 17,75 del mapa. Los tiempos corresponden al envío de escenas al renderizador. El ejecutable jugable se compila sin instrumentación ni movimientos guionizados.
+
+### Giro local y balanceo al andar
+
+La cámara se construye en `575830`. La llamada en `57475A` usa la fase cíclica que `4B7C40` lee del byte bajo de `playerState + 0x18`. La velocidad se obtiene de `+0x28..0x30` en `42B3B0`. Antes, aunque la posición cambiaba en cada imagen, estos valores daban saltos cada 50 ms. El historial de cada jugador guarda ahora ambos datos. La posición se interpola con las velocidades de los extremos, limitada al intervalo entre dos posiciones confirmadas. La fase pasa de 255 a 0 sin retroceder. Se conserva el margen de 60 ms para la posición y el cuerpo del compañero.
+
+Para el giro de los ojos, `57DE60` empaqueta los ángulos en vueltas de 16 bits. Cada cliente tiene 64 órdenes en `+0x70`, con paso `0x40` y contador en `+0x1070`. Se busca la orden que coincide con el tiempo ya simulado y se aplica a la cámara la diferencia hasta la última orden del mismo jugador. Si falta la referencia, la entrada está caducada, hay pausa o el control de la vista está restringido, se omite esa corrección. Se restaura el estado de simulación al salir de `575830`. No se adelanta la física ni se reenvían órdenes.
+
+En Resistance a 1920 × 1200 se compararon los segundos 6,0 a 19,8 con avance y giro constantes de J1 y J2 en sentidos opuestos. Se convirtió el error angular frente a la última orden en tiempo equivalente según la velocidad de giro del guion. Esta medida incluye las oscilaciones de la vista y excluye el tiempo del dispositivo de entrada y de la pantalla.
+
+| Mediciones con desfase angular equivalente superior a 30 ms | Antes | Después |
+| --- | ---: | ---: |
+| J1 | 1157 de 1157 | 0 de 1100 |
+| J2 | 1156 de 1156 | 0 de 1101 |
+
+En dos repeticiones se registraron 0 y 128 desviaciones adicionales en J1, y ninguna en J2. Las 128 desviaciones de la vista final de J1 iban por delante de la referencia. El contador no distingue balanceo, sacudidas u otras modificaciones aplicadas dentro de la cámara nativa. Por ello se añadió una medición de la orientación justo antes de `575830` en la compilación de diagnóstico. Las comprobaciones de `test_split_player_context.py` cubren también física a 20 Hz con vistas a 60, 90 y 120 Hz, cruce angular, pausa, órdenes ausentes y restauración de estado.
+
+### Prueba con J1 manual y J2 simulado
+
+La prueba en Resistance dejó a J1 bajo control del usuario. La copia de diagnóstico alimentó exclusivamente el mando de J2 con giros hacia J1 y movimiento frontal y lateral. El seguimiento es una prueba de entrada, sin navegación de obstáculos. El instalador y el ejecutable para jugar no incluyen esta automatización.
+
+Entre los segundos 8 y 128, Direct3D completó 10 032 composiciones. El intervalo mediano fue de 11,76 ms y el percentil 95 de 14,88 ms. Tres intervalos superaron 32 ms (82,71, 34,50 y 33,09 ms). Estas marcas corresponden a la composición, no miden el tiempo hasta que el monitor muestra la imagen.
+
+| Medición con las dos vistas activas | J1 | J2 |
+| --- | ---: | ---: |
+| Posiciones XY repetidas durante desplazamiento sostenido | 0 de 7586 | 0 de 4990 |
+| Giros con error menor de 0,01° antes de los efectos de cámara | 4626 de 4626 | 4817 de 4817 |
+
+Para contar una repetición se exigieron dos vistas consecutivas del mismo jugador, tiempo creciente, movimiento normal, velocidad horizontal superior a 60 unidades/s en ambas muestras y distancia horizontal menor de 0,001 unidades. La comprobación del giro usó únicamente pares de órdenes disponibles en la captura con una separación de hasta 125 ms y comparó el ángulo previo a los efectos con la orientación confirmada más el cambio de entrada local.
+
+## Arsenal local y tiempo de cada cámara
+
+El ejecutable verificado llama a `416150` desde `57F58E` después de dibujar la escena. La decisión sobre la interfaz del arsenal usa la vista activa y el solicitante del menú. El registro de ventanas empieza en `1C00E94`, con el contador en `1C00ED4`, el nombre en `ventana+4` y la visibilidad en `ventana+4C`. El campo de propiedad en `MENU_DATA_ADDRESS+40200` vale cero para la interfaz normal, uno para J1 y dos para J2. El arsenal de J2 recibe la navegación mediante `4D9850` y deja libre la entrada de J1. El cierre consume la pulsación hasta que se suelte. La pausa y los menús principales conservan el comportamiento del motor.
+
+En Resistance se identificaron 26 menús de compra y 2513 elementos. `split_armory.hpp` prepara ventanas y pila privadas para J2. El bit 0 del propietario corresponde a J1 y el bit 1 a J2. Las pruebas de x86 cubren dos aperturas del mismo menú, navegación, destinatarios de respuesta y ambos órdenes de cierre. Falta verificar compras simultáneas en una partida real.
+
+El reloj que se actualiza en `4E62F0` mide una pasada. Dentro de `575830` cada cámara recibe en `984B74` el tiempo desde su propia vista anterior y en `984B7C` su instante previo. Al volver se restauran los valores globales. Para el desplazamiento visual se estima el periodo de cada vista con un promedio móvil, con corrección limitada a entre −5 y +3 ms sobre el margen de 60 ms. El cuerpo visible del compañero utiliza la fase de quien lo observa. El avance de las animaciones, las órdenes y la física conservan su tiempo real. La pausa y las discontinuidades reinician el filtro.
+
+La sesión de diagnóstico entregó 21 593 composiciones. En movimiento sostenido hubo cero posiciones XY repetidas en 14 507 intervalos de J1 y 6 011 de J2. Hubo un intervalo de composición de 106 ms. El filtro de posición no elimina un bloqueo de CPU o GPU.
+
+Para comparar la versión anterior y la final se reprodujeron 3 060 pares de marcas de tiempo de los segundos 8 a 46 con marcha recta constante y física a 20 Hz en el emulador x86. Se mide la distancia entre imágenes dividida por la velocidad de referencia, expresada en milisegundos. Esta prueba aísla el avance de la cámara de la variación de la entrada manual. Los tiempos corresponden a la composición previa a Present.
+
+| Medición de la marcha | J1 anterior | J1 actual | J2 anterior | J2 actual |
+| --- | ---: | ---: | ---: | ---: |
+| Desviación estándar del avance por imagen, ms equivalentes | 1,901 | 1,477 | 1,911 | 1,469 |
+| Error absoluto frente al intervalo de composición, percentil 95, ms | 4,447 | 3,898 | 3,811 | 3,710 |
+| Velocidad media, unidades/s | 190,000 | 190,000 | 190,000 | 190,004 |
+
+En la carpeta de prueba local `Arsenal local/Mediciones` se conservan las marcas de tiempo en `resistance.csv` y el comparador `comparar.py`. Se necesitan los dos ejecutables de laboratorio, Python, pefile y Unicorn. Las pruebas de regresión del repositorio incluyen un caso sintético de intervalos alternos de 10 y 14 ms y dos personajes caminando en paralelo.
+
+## Manos en primera persona y repetición de partida
+
+| Punto en IW5SP | Función en pantalla dividida local |
+| --- | --- |
+| `0x42C87F` y `0x42C890` | La cámara guarda la pose y el tiempo transcurrido de su vista. El dibujo de manos consume la muestra una vez, con comprobación del tiempo de cámara, comando y modo de movimiento. |
+| `0x5786BA` y `0x64D796` | El dibujo usa el intervalo de esa vista y la fase de marcha que usó la cámara. Después se restauran los tiempos y el estado de simulación. |
+| `0x56B18D` y `0x5774C4` | La ruta local omite la mezcla nativa entre instantáneas. El árbol de animación, la cámara y las manos reciben la fracción visual de apuntado de su jugador (`PS+0x338`). El historial se invalida al cambiar de objeto o al perder continuidad. |
+| `0x515FBC` | Al admitir dos jugadores locales se descartan los comandos de J2 de la ronda anterior, incluidos los pendientes de enviar. Se conservan los dispositivos asignados. |
+| `0x50A4C0` y `0x4426C0` | El motor consume los 64 comandos de 64 bytes en `cl[1]+0x70` con contadores en `+0x1070/+0x1074`. El último comando de servidor ocupa `[0x1E06940,0x1E06980)`. El puntero a la entidad queda fuera. |
+
+La interpolación de apuntado parte de dos muestras confirmadas. Puede añadir un intervalo de simulación de retardo visual (unos 50 ms a 20 Hz). No adelanta el comando ni modifica el inventario. En una partida de Resistance, al comparar imágenes consecutivas separadas por 4 a 29 ms con al menos una fracción visual intermedia y ambos estados de movimiento normales, la fracción original se repitió en 680 de 888 intervalos de J1 y 446 de 576 de J2. La fracción visual cambió en todos. Se mide la entrada a la animación, no los FPS ni la posición final de cada hueso.
+
+En dos repeticiones previas el reloj de J2 quedó fijo en 224359 y 256390 ms. `test_guest_replay` reproduce ambas marcas con comandos pendientes y comprueba que el primer comando nuevo llega al servidor con el equipo propio de J2. La prueba simula la aceptación del equipo y observa la llamada de reconstrucción del modelo externo. En la prueba real de Resistance el mapa pasó de 139065 a 303 ms y J2 tenía un comando de 300 ms. Tras el inicio se vio el modelo en las dos vistas.
+
+## Registro del HUD y desenfoque de pausa
+
+En Resistance se observaron 43 menús en J1 y cero en J2 con el HUD habilitado en ambas vistas. Tras registrar las listas en `485A80` y `485AC4`, el adaptador en `485B59` crea ventanas privadas para J2. Se midieron 43 menús por vista antes y después de recargar el mapa. Los contextos están separados por `0x2298` bytes. El índice físico de ventana es cero en ambos porque `44C892` y `6256F2` indexan campos de un solo cliente en los recursos de PC.
+
+| Ruta del motor | Comprobación |
+|---|---|
+| `626D64` | El contador en `+0xA38` publica la lista de `+0x38` solo después de reconstruir todos los menús, sus elementos y sus enlaces al padre. |
+| `620470` y `5758C6` | El menú `pause_blur` aportaba un radio de 4,8 a `interfaz + 0x34` y a `refdef + 0x5C` en J2. La copia de J2 inicia ese menú oculto. Los efectos de daño y el filtro de pausa original de J1 conservan su ruta nativa. |
+| `4813E6`, `538B80` y `55F065` | Con la marca de tiempo a cero la opacidad de munición también era cero. El evento 1 de `49E350` actualiza `9950C8` y `9950D4` en el contexto de J2. Se renueva a mitad del intervalo configurado para evitar el fundido de los últimos 700 ms durante la inactividad. |
+
+La prueba de Resistance mostró reservas distintas en ambas vistas y el indicador de postura al agacharse J2. La renovación a mitad de intervalo se verificó en x86 con un tiempo configurado de 30 segundos.
+
+## Progreso y saldo en Supervivencia
+
+| Ruta | Propietario y datos |
+|---|---|
+| `64E6C3`, `64E6D5` | El segundo argumento conserva el jugador lógico aunque `4A1270` devuelva el mando cero. J1 conserva el archivo nativo. J2 carga un banco de 0x2000 bytes separado por cuenta y perfil. Un banco nuevo solo hereda los ocho bytes de versión y firma del esquema. |
+| `517C00`, `5D9125` | Datos del servidor en `1E006C8 + jugador * 3E78h`, disponibles con máscara `7F`. Se observaron XP en +8, etiquetas de desafíos en +2385 y +2418, saldo en +2713 y variación en +2717. Estos desplazamientos son decimales. |
+| `4DDAD5`, `4DEB8C` | Los mensajes N nuevos de J2 marcan su propio guardado pendiente. Se evita su aplicación a la cuenta cero por `56BE10`. El hilo de interfaz comprueba el esquema antes de guardar con reemplazo atómico. |
+| `6147EA`, `61491A` | Las expresiones leen el banco de su vista o el del propietario de la tienda. En solitario y en línea se usa la ruta original. |
+| `617D21`, `617D8C` | Cada vista usa sus propias entradas de generación, fotograma y resultado en +10h, +20h y +30h de la expresión. El evaluador recupera el índice físico original antes de leer las ventanas. |
+| `613B83`, `54D219` | Los relojes de J2 usan el tiempo de interfaz y sus propios eventos. Solo cambia el inicio de la animación de efectivo cuando cambia su saldo. |
+
+En Resistance se observaron 775 y 374 créditos tras una compra, con desafíos de distinto valor. Al reiniciar, J2 recuperó 474 XP y ambos saldos de partida comenzaron en cero. La regresión x86 comprueba ambos órdenes de evaluación dentro de un solo fotograma.

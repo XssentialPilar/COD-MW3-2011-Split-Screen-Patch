@@ -4,12 +4,14 @@
 import argparse
 from pathlib import Path
 import hashlib
+import io
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import zlib
+import zipfile
 import pefile
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -17,6 +19,76 @@ INST_DIR = Path(__file__).resolve().parent
 OUTPUT_EXE = ROOT / "MW3_Native_SplitScreen_Setup.exe"
 STOCK_SHA256 = "91948eeeab3338f8855f8d03d26f9f0e934cbcd7f21d26b80211ed4c7d650397"
 PAYLOAD_MAGIC = 0x5033574D  # "MW3P"
+VERSION = "1.0.0"
+PATCH_SHA256 = "38c6b9fd00828c2217e4d11781a878b48ce4d96940cb225ebc75992045084d4d"
+PADS_HASHES = {
+    "MW3Pads.dll": "0f8b018553a64b4547ce8aeabc9593588d99a94a5fb667f00685109f6ef2ec6d",
+    "SDL3.dll": "7edca2cb5de04f788dff650791f28d2f47c3e9dd55a8eaf847254a0a3dbbb13c",
+    "SDL3-LICENSE.txt": "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd",
+    "OPUS-LICENSE.txt": "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551",
+}
+# Both previous setup programs wrote a different build. Never replace an
+# unrelated executable just because an old stock backup happens to exist.
+UPGRADE_FROM = (
+    "c834011b0ef81aca43908fc7bce2d50b37317e3919097aac0cd9e975d9e533e7",
+    "98c4dc40ca219e0b138e13684cfa17766c96ae6225995da0755e89bde8a1064e",
+)
+
+
+def hd_catalog() -> bytes:
+    """Keep every variant available offline, including the unbound designs."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for platform, count in (("xbox", 99), ("playstation", 136)):
+            base = ROOT / "assets" / platform
+            icons = sorted((base / "HD").glob("*.png"))
+            if len(icons) != count:
+                raise ValueError(f"Incomplete {platform} catalog, expected {count} PNGs")
+            for path in icons + [base / "preview.png", base / "README.md"]:
+                data = path.read_bytes() if path.suffix == ".png" else path.read_text(encoding="utf-8").encode("utf-8")
+                if path.suffix == ".png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise ValueError(f"Invalid PNG: {path}")
+                archive.writestr(zipfile.ZipInfo(path.relative_to(ROOT / "assets").as_posix()), data)
+        for name in ("index.json", "License.txt"):
+            archive.writestr(zipfile.ZipInfo("playstation/" + name), (ROOT / "assets/playstation" / name).read_text(encoding="utf-8").encode("utf-8"))
+    return out.getvalue()
+
+
+def components(pads: Path) -> dict[str, bytes]:
+    # Strict allowlist. Never package the running game's log, device IDs,
+    # account details, local controls, profile store or an entire game folder.
+    files = {}
+    for name, expected in PADS_HASHES.items():
+        data = (pads / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f"Unexpected 1.0.0 dependency: {name}")
+        files[name] = data
+    files["pads.ini"] = (ROOT / "pads/pads.ini").read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8")
+    files["pads.default.ini"] = files["pads.ini"]
+    files["Guia.txt"] = (INST_DIR / "Guia.txt").read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8-sig")
+    files["Mandos.md"] = (ROOT / "pads/README.md").read_text(encoding="utf-8").replace(
+        "../assets/playstation/index.json", "Prompts-HD.zip").encode("utf-8")
+    files["KENNEY-LICENSE.txt"] = (ROOT / "assets/playstation/License.txt").read_text(encoding="utf-8").encode("utf-8")
+    files["Prompts-HD.zip"] = hd_catalog()
+    return files
+
+
+def write_bundle(work: Path, resources: Path, pads: Path) -> None:
+    def sha_bytes(hex_hash):
+        return "{" + ",".join(str(i) for i in bytes.fromhex(hex_hash)) + "}"
+
+    with resources.open("a", encoding="utf-8") as rc, (work / "bundle.h").open("w", encoding="utf-8") as h:
+        h.write("static const uint8_t known_builds[][32] = {\n")
+        for digest in (STOCK_SHA256, PATCH_SHA256, *UPGRADE_FROM):
+            h.write(sha_bytes(digest) + ",\n")
+        h.write("};\nstatic const Component components[] = {\n")
+        for resource, (name, data) in enumerate(components(pads).items(), 102):
+            digest = hashlib.sha256(data).hexdigest()
+            (work / f"{resource}.bin").write_bytes(zlib.compress(data, 9, wbits=-15))
+            rc.write(f'\n{resource} RCDATA "{resource}.bin"\n')
+            h.write(f'{{L"{name}",{resource},{len(data)},{sha_bytes(digest)}}},\n')
+            print(f"  {name}: {len(data):,} bytes, SHA-256 {digest}")
+        h.write("};\n")
 
 
 ALLOWED_XP_DLLS = {
@@ -36,6 +108,12 @@ def build_payload(payload_path: Path, stock_path: Path, patched_path: Path) -> N
     if stock_hash.hex() != STOCK_SHA256 or len(patched) <= len(stock):
         raise ValueError("Expected the supported stock executable and a larger patched build")
     patched_hash = hashlib.sha256(patched).digest()
+    if patched_hash.hex() != PATCH_SHA256:
+        raise ValueError("This setup requires the verified 1.0.0 Special Ops build")
+    for platform in ("xbox", "playstation"):
+        atlas = (ROOT / "assets" / platform / "buttons.bgra").read_bytes()
+        if not atlas or atlas not in patched:
+            raise ValueError(f"Missing {platform} runtime atlas")
     delta = bytearray(patched)
     for index, value in enumerate(stock):
         delta[index] ^= value
@@ -70,6 +148,12 @@ def verify_xp_pe(exe_path: Path) -> None:
         imports.append(dll)
         if dll not in ALLOWED_XP_DLLS:
             raise AssertionError(f"Forbidden non-XP / CRT DLL import detected: {dll}")
+    info = pe.VS_FIXEDFILEINFO[0]
+    assert info.FileVersionMS == info.ProductVersionMS == 0x10000
+    assert info.FileVersionLS == info.ProductVersionLS == 0
+    assert not (info.FileFlags & 2), "Unexpected prerelease flag"
+    assert opt.CheckSum == pe.generate_checksum()
+    pe.close()
     sha = hashlib.sha256(exe_path.read_bytes()).hexdigest()
     print(f"\nVERIFIED XP-11 PE32: {exe_path}")
     print(f"  Size: {exe_path.stat().st_size:,} bytes")
@@ -83,6 +167,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stock", type=Path)
     parser.add_argument("patched", type=Path)
+    parser.add_argument("--pads", type=Path, help="Verified x86 modules and SDL3/Opus notices")
     parser.add_argument("--output", type=Path, default=OUTPUT_EXE)
     args = parser.parse_args()
     compiler = shutil.which("i686-w64-mingw32-clang++")
@@ -90,11 +175,15 @@ def main() -> int:
     if not compiler or not windres:
         parser.error("Add the LLVM-MinGW bin directory to PATH")
     with tempfile.TemporaryDirectory() as directory:
-        build(Path(directory), args.stock, args.patched, args.output.resolve(), compiler, windres)
+        pads = args.pads or args.patched.parent / "mw3-pads"
+        output = args.output.resolve()
+        if output in (args.stock.resolve(), args.patched.resolve()):
+            parser.error("Output must be separate from both game files")
+        build(Path(directory), args.stock, args.patched, output, compiler, windres, pads)
     return 0
 
 
-def build(work: Path, stock: Path, patched: Path, output: Path, compiler: str, windres: str) -> None:
+def build(work: Path, stock: Path, patched: Path, output: Path, compiler: str, windres: str, pads: Path) -> None:
     payload_bin = work / "payload.bin"
     res_obj = work / "installer_res.o"
     cpp_obj = work / "installer.o"
@@ -105,6 +194,7 @@ def build(work: Path, stock: Path, patched: Path, output: Path, compiler: str, w
 
     print("1. Packing and compressing payload...")
     build_payload(payload_bin, stock, patched)
+    write_bundle(work, resources, pads)
 
     print("2. Compiling Win32 resources (manifest + compressed payload)...")
     subprocess.run(
@@ -126,6 +216,7 @@ def build(work: Path, stock: Path, patched: Path, output: Path, compiler: str, w
             "-fno-threadsafe-statics",
             "-Wall",
             "-Wextra",
+            "-I", str(work),
             "-c",
             str(INST_DIR / "installer.cpp"),
             "-o",
@@ -146,6 +237,7 @@ def build(work: Path, stock: Path, patched: Path, output: Path, compiler: str, w
             "-Wl,--major-os-version=5",
             "-Wl,--minor-os-version=1",
             "-Wl,--major-subsystem-version=5",
+            "-Xlinker", "--stack=2097152,131072",
             "-Wl,--minor-subsystem-version=1",
             "-Wl,-e,_WinMainCRTStartup@0",
             str(cpp_obj),
@@ -159,13 +251,21 @@ def build(work: Path, stock: Path, patched: Path, output: Path, compiler: str, w
             "-lole32",
             "-luuid",
             "-o",
-            str(output),
+            str(work / "setup.exe"),
         ],
         check=True,
     )
 
     print("5. Auditing PE headers & XP import table...")
-    verify_xp_pe(output)
+    candidate = work / "setup.exe"
+    with pefile.PE(str(candidate), fast_load=True) as pe:
+        pe.OPTIONAL_HEADER.CheckSum = pe.generate_checksum()
+        data = pe.write()
+    candidate.write_bytes(data)
+    verify_xp_pe(candidate)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(candidate, output)
+    print(f"Created {output}")
 
 
 if __name__ == "__main__":

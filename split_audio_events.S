@@ -26,6 +26,9 @@ entry 0x68,.LstartSample
 entry 0x70,.LstreamMap
 entry 0x78,.LafterPrediction
 entry 0x80,.LdirectEvent
+entry 0x88,.LeffectClient
+entry 0x90,.LeffectApply
+entry 0x98,.LeffectClear
 .equ AUDIO, SPATIAL_AUDIO_DATA
 .equ OWNER, PLAYER_CONTEXT_DATA + 0x388d4
 .equ READY, PLAYER_CONTEXT_DATA + 0x388d8
@@ -36,6 +39,47 @@ entry 0x80,.LdirectEvent
 .macro nativecall target
     call .Lbase + (\target - AUDIO_ROUTES_BASE)
 .endm
+
+.LeffectClient:
+    // 4D15B0 takes an explicit client index even with cg already bound.
+    cmp dword ptr [PLAYER_CONTEXT_DATA + 0x388e0],2
+    jne 1f
+    mov dword ptr [esp+4],1
+1:  nativejmp 0x4a9dc0
+
+.macro effectRoute stock
+    cmp dword ptr [0x9310f0],2
+    jne 1f
+    cmp dword ptr [READY],1
+    je .LeffectMix
+1:  nativejmp \stock
+.endm
+.LeffectApply:
+    effectRoute 0x570780
+.LeffectClear:
+    effectRoute 0x570730
+.LeffectMix:
+    // The healthy seat's clear is also a mix tick. Keep submitting the
+    // active loop to Miles on those frames, without interrupting its fade.
+    pushad
+    push dword ptr [OWNER]
+    push 0
+    push 21
+    nativecall PLAYER_CONTEXT_ENTRY
+    add esp,8
+    test eax,eax
+    jz 1f
+    mov ebx,[0xa86184]
+    sub ebx,[eax+4]
+    push dword ptr [eax+8]
+    mov eax,[eax]
+    nativecall 0x570780
+    add esp,4
+    jmp 2f
+1:  nativecall 0x570730
+2:  pop dword ptr [OWNER]
+    popad
+    ret
 
 .LafterPrediction:
     // 4C3010 publishes the guest after host prediction. Both poses enter the

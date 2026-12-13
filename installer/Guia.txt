@@ -1,0 +1,66 @@
+MW3 Native Split Screen 1.0.0
+Edición estable de Operaciones especiales · Special Ops
+
+INSTALACIÓN Y ACTUALIZACIÓN
+
+1. Cierra MW3. Ejecuta el instalador y elige la carpeta del juego que
+   contiene iw5sp.exe, main y zone. No necesitas descargar módulos aparte.
+2. Deja activados los accesos directos y el desinstalador si los deseas.
+   Se comprueba el original antes de aplicar el parche. La copia se guarda
+   en mw3_splitscreen_backup\iw5sp.exe. Consérvala para restaurar el juego.
+3. Abre el menú del juego, elige Operaciones especiales y entra en
+   Pantalla dividida. También puedes usar el acceso directo a Resistance.
+
+La instalación requiere una copia compatible de Modern Warfare 3 (2011)
+para PC. El parche se aplica a la edición x86 de iw5sp.exe cuyo SHA-256 es
+91948eeeab3338f8855f8d03d26f9f0e934cbcd7f21d26b80211ed4c7d650397
+Las actualizaciones necesitan el respaldo de ese mismo original. El juego,
+los mapas, idiomas, DLC y controladores del sistema se mantienen aparte.
+No se modifica iw5mp.exe. Las funciones de audio avanzadas dependen de
+Windows, del modelo de mando y de la conexión. Consulta Mandos.md.
+
+DOS JUGADORES
+
+El dispositivo que abre Pantalla dividida controla a J1. J2 se une con
+Tab, A en Xbox o cruz en PlayStation. Confirma para seleccionar el modo
+y el mapa. Si J1 usa un mando, J2 puede jugar con el teclado y el ratón.
+Sin mandos, J1 conserva el teclado y el ratón y J2 usa estas teclas.
+
+  Tab / Retroceso          Unirse o confirmar / salir del registro
+  F2 / F3                  Perfil de J2 / almacenamiento si está disponible
+  Num 8, 2, 4, 6           Movimiento
+  Flechas                  Cámara
+  Num 0, 1, 7              Saltar, agacharse, correr
+  Num . / Num +            Disparar / apuntar
+  Num - / Num 5            Cambiar de arma / interactuar
+  Num 9, 3, *              Cuerpo a cuerpo, granada, táctica
+  Num /                    Prepararse entre oleadas
+  Intro numérico           Pausa de J2
+  Flechas, Num 5 y Num 0   Navegar, aceptar y volver en el arsenal
+
+J2 puede elegir un perfil para conservar su progreso. El invitado es
+temporal. La pausa muestra los datos de quien la abrió. La actualización
+respeta players2, los perfiles de ambos jugadores y los ajustes de pads.ini.
+
+ARCHIVOS INCLUIDOS
+
+El ejecutable integra los menús, las vistas, el HUD, los perfiles, el audio
+espacial y los gráficos de los controles. En mw3-pads se instalan MW3Pads
+con Opus integrado, SDL3, la configuración, las licencias y la documentación.
+Prompts-HD.zip reúne 99 diseños Xbox y 136 PlayStation, incluidos los que
+no tienen una acción asignada. No hace falta descomprimirlo para jugar.
+
+La versión estable se centra en Special Ops. La prueba de campaña local
+se limita a Martes Negro y puede mostrar modelos incompletos. No se ha
+validado cada misión, cada mapa ni cada modelo de mando. La vía Bluetooth
+avanzada del DualSense y Edge sigue pendiente de comprobación física.
+
+RESTAURACIÓN
+
+Cierra MW3. Ejecuta MW3_SplitScreen_Uninstall.exe en la carpeta del juego
+o usa la entrada de Windows. También puedes ejecutar el instalador original
+con /UNINSTALL /D="ruta del juego". Se verifica la copia antes de restaurar.
+Se conservan los guardados y pads.ini. Si ejecutas el desinstalador desde
+el juego, Windows puede dejar ese archivo en la carpeta hasta que termine.
+Si falta el original compatible, el asistente se detiene. Conserva tu
+respaldo y comprueba los archivos de tu copia del juego antes de reintentar.

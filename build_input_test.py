@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import re
 import struct
@@ -110,7 +111,7 @@ PLAYER_CONTEXT_MIN_OFFSET = 0x43000
 PRIMARY_PREDICTION_ENTRY = 0x1000
 PRIMARY_POST_PREDICTION_ENTRY = 0x10A0
 LOCAL_ENTITY_PROJECT_ENTRY = 0x2400
-SPLIT_COMPOSITOR_ENTRY = 0x2450
+SPLIT_COMPOSITOR_ENTRY = 0x2800
 WORLD_FRAME_RESET = 0x47C695
 RENDER_TARGET_SHUTDOWN = 0x67A560
 WORLD_PRESENT_BUFFER = 0x691EE2
@@ -151,7 +152,9 @@ MENU_OPEN = 0x4D01C0
 MENU_JOIN_FRAME = 0x44C1D0
 MENU_JOIN_ENTRY = 0x40
 MENU_DATA_OFFSET = 0x3D400
-MENU_STORAGE_SIZE = 0x40300
+MENU_OWNER_OFFSET = 0xE0200  # split_local_menu.h
+ARMORY_OFFSET = MENU_OWNER_OFFSET + 0x4300
+MENU_STORAGE_SIZE = ARMORY_OFFSET + 0x216000  # material caches and the native Controls panel
 LOCAL_COUNT_INSTRUCTION = 0x515FBC
 LOCAL_COUNT_IMMEDIATE = 0x515FC2
 INPUT_REGION = (
@@ -367,13 +370,15 @@ def assemble_native_component(code_address, source_name, entry_name, defines=())
         subprocess.run(["ld.lld.exe", "-m", "elf_i386", "--oformat=binary", "-T", str(script),
                         str(code), "-o", str(output)], check=True)
         result = output.read_bytes()
-    if not 32 <= len(result) <= 0x4000:
-        raise ValueError(f"Unexpected binary size for {source_name}")
+    # The following component is aligned after the actual byte count.
+    limit = 0x6800 if source_name == "split_guest_input.cpp" else 0x4000
+    if not 32 <= len(result) <= limit:
+        raise ValueError(f"Unexpected binary size for {source_name} ({len(result):#x})")
     return result
 
 
 def assemble_menu_probe(code_address, data_address, guest_input_address=0,
-                        guest_input_state_address=0, p1_keycatchers_address=0):
+                        guest_input_state_address=0, p1_keycatchers_address=0, context_address=0):
     sources = Path(__file__).parent
     with tempfile.TemporaryDirectory(prefix="iw5-menu-build-") as temporary:
         temp = Path(temporary)
@@ -385,18 +390,22 @@ def assemble_menu_probe(code_address, data_address, guest_input_address=0,
             ENTRY(specops_menu_entry)
             original_menu_body = {MENU_OPEN + 7:#x};
             original_join_frame_body = {MENU_JOIN_FRAME + 6:#x};
+            original_cache_body = 0x617D28;
+            original_eval_body = 0x617D93;
             SECTIONS {{
                 . = {code_address:#x};
                 .text : {{ KEEP(*(.entry)) *(.text .text.*) *(.rodata .rodata.*) }}
                 /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) *(.llvm_addrsig) }}
             }}
             ASSERT(specops_menu_entry == {code_address:#x}, "Unexpected menu entry")
+            original_hud_selection = 0x566e50;
             ASSERT(specops_join_frame == {code_address + MENU_JOIN_ENTRY:#x}, "Unexpected join entry")
         """, encoding="ascii")
         extra_defs = []
         if guest_input_address:
             extra_defs.extend([
                 f"-DGUEST_INPUT_ADDRESS={guest_input_address:#x}",
+                f"-DINPUT_CONTEXT={context_address:#x}",
                 f"-DGUEST_INPUT_STATE_ADDRESS={guest_input_state_address:#x}",
                 f"-DP1_KEYCATCHERS_ADDRESS={p1_keycatchers_address:#x}",
                 f"-DGUEST_RECEIVED_SEQUENCE={p1_keycatchers_address - CONNECTION_OFFSET + QUEUE_OFFSET + QUEUE_STRIDE + 0x2010:#x}",
@@ -408,13 +417,33 @@ def assemble_menu_probe(code_address, data_address, guest_input_address=0,
             f"-DMENU_DATA_ADDRESS={data_address:#x}", *extra_defs,
             "-c", str(sources / "specops_menu_probe.cpp"), "-o", str(code),
         ], check=True)
+        tiles = (sources / "assets/xbox/buttons.bgra").resolve()
+        if tiles.stat().st_size != 24 * 4 * sum(n*n for n in (128, 64, 32, 16)):
+            raise ValueError("Invalid Xbox prompt tiles")
+        ps = (sources / "assets/playstation/buttons.bgra").resolve()
+        catalog = json.loads(ps.with_name("index.json").read_text(encoding="utf8"))
+        primary = ("button_color_cross button_color_circle button_color_square button_color_triangle "
+                   "3_button_select 3_button_start trigger_l1 trigger_r1 trigger_l2 trigger_r2 button_l3 button_r3 "
+                   "dpad_up dpad_down dpad_left dpad_right stick_l_up stick_l_down stick_l_left stick_l_right "
+                   "stick_r_up stick_r_down stick_r_left stick_r_right 4_button_share 4_button_options "
+                   "5_button_create 5_button_options").split()
+        if (len(catalog) != 136 or len(set(catalog)) != 136 or
+                catalog[:28] != ["playstation" + ("" if s[0].isdigit() else "_") + s for s in primary] or
+                not all(re.fullmatch("[a-z0-9_]+", s) for s in catalog) or
+                ps.stat().st_size != 28 * 87040 + 108 * 21504):
+            raise ValueError("Invalid PlayStation catalog or tiles. Run node assets/playstation/build.mjs")
+        names = temp / "ps_names.bin"
+        names.write_bytes(b"".join(s.encode("ascii")+b"\0" for s in catalog))
         subprocess.run(["clang++", "--target=i686-unknown-none-elf", *extra_defs, "-c",
+                        f'-DXBOX_TILES="{tiles.as_posix()}"',
+                        f'-DPS_TILES="{ps.as_posix()}"', f'-DPS_NAMES="{names.as_posix()}"',
                         str(sources / "specops_menu_entry.S"), "-o", str(entry)], check=True)
         subprocess.run(["ld.lld.exe", "-m", "elf_i386", "--oformat=binary", "-T", str(script),
                         str(entry), str(code), "-o", str(output)], check=True)
         result = output.read_bytes()
-    if len(result) < 32 or len(result) > 0xC000 or result[:2] != b"\x9c\x60":
-        raise ValueError("The native menu probe did not link at its verified entry")
+        code_bytes = len(result) - sum(p.stat().st_size for p in (tiles, ps, names))
+    if not 32 <= code_bytes <= 0x1C000 or result[:2] != b"\x9c\x60" or result[MENU_JOIN_ENTRY:MENU_JOIN_ENTRY+2] != b"\x9c\x60":
+        raise ValueError(f"Invalid native menu image ({len(result):#x} bytes)")
     return result
 
 
@@ -581,7 +610,8 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
              "8B 44 24 10 40 3B 44 24 18 89 44 24 10"),
         ))
     if primary_hud_probe:
-        # Limit the local UI asset setup loop. Server and client counts stay at two.
+        # The PC loader indexes one-slot menu definitions by localClientNum.
+        # Register assets once. The composite build instantiates J2 at 485B59.
         edits.append((LOCAL_HUD_INITIALIZATION_LIMIT, "3B 15 F0 10 93 00 0F 9C C1",
                       "83 FA 01 0F 9C C1 90 90 90"))
     for address, original_hex, patched_hex in edits:
@@ -616,6 +646,7 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                                if line.startswith("#define AUDIO_STORAGE_BYTES ")))
         virtual_size = spatial_data - new_input + audio_bytes
         hud_data = new_input + virtual_size
+        virtual_size += 0x80000  # guest HUD menus, transition data and item windows
         virtual_size += 440
     if resolve_split_views:
         # Native model commands reserve space in two adjacent scratch arrays.
@@ -672,26 +703,33 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
         spatial_address = 0
         scene_address = 0
         if composite_views:
+            local_menu = new_input + MENU_DATA_OFFSET if specops_menu else 0
+            menu_define = f"-DMENU_DATA_ADDRESS={local_menu:#x}"
             compositor = assemble_native_component(code_va + SPLIT_COMPOSITOR_ENTRY,
                                                    "split_view_present.cpp", "compose_split_view")
             guest_input_offset = align(SPLIT_COMPOSITOR_ENTRY + len(compositor), 16)
             guest_input_address = code_va + guest_input_offset
             guest_input = assemble_native_component(guest_input_address,
-                                                    "split_guest_input.cpp", "build_guest_input")
+                                                    "split_guest_input.cpp", "build_guest_input",
+                                                    (menu_define, f"-DINPUT_CONTEXT={code_va+0x27f0:#x}"))
             spawn_select_offset = align(guest_input_offset + len(guest_input), 16)
             spawn_select_address = code_va + spawn_select_offset
             spawn_select = assemble_native_component(spawn_select_address,
-                                                     "split_spawn_select.cpp", "handle_split_spawn")
+                                                     "split_spawn_select.cpp", "handle_split_spawn", (menu_define,))
             audio_hud_offset = align(spawn_select_offset + len(spawn_select), 16)
             audio_hud_address = code_va + audio_hud_offset
             audio_hud = assemble_native_component(audio_hud_address,
                                                   "split_hud_placement.cpp", "split_hud",
-                                                  (f"-DHUD_DATA={hud_data:#x}",))
+                                                  (f"-DHUD_DATA={hud_data:#x}",
+                                                   f"-DHUD_INTERFACE={new_input+INTERFACE_OFFSET:#x}"))
             context_offset = align(audio_hud_offset + len(audio_hud), 16)
             context_address = code_va + context_offset
             context = assemble_native_component(context_address, "split_player_context.cpp",
                                                 "split_player_context",
-                                                (f"-DPLAYER_CONTEXT_DATA={context_data:#x}",
+                                                (menu_define, f"-DPLAYER_CONTEXT_DATA={context_data:#x}",
+                                                 f"-DLOCAL_CLIENT_BASE={new_input + CLIENT_OFFSET:#x}",
+                                                 f"-DLOCAL_CLIENT_STRIDE={CLIENT_STRIDE:#x}",
+                                                 f"-DLOCAL_CONNECTION_BASE={new_input + CONNECTION_OFFSET:#x}",
                                                  f"-DLOCAL_ENTITY_PROJECT={code_va + LOCAL_ENTITY_PROJECT_ENTRY:#x}"))
             spatial_offset = align(context_offset + len(context),16)
             spatial_address = code_va + spatial_offset
@@ -736,6 +774,7 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
             code += b"\xCC" * (routes_offset - len(code))
             code += assemble_native_component(routes_address, "split_audio_events.S", "split_audio_routes",
                                               (f"-DAUDIO_ROUTES_BASE={routes_address:#x}",
+                                               f"-DPLAYER_CONTEXT_ENTRY={context_address:#x}",
                                                f"-DSPATIAL_AUDIO_ENTRY={spatial_address:#x}",
                                                f"-DSPATIAL_AUDIO_DATA={spatial_data:#x}",
                                                f"-DPLAYER_CONTEXT_DATA={context_data:#x}",
@@ -752,9 +791,26 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 guest_input_address,
                 (render_data + 560) if render_data else 0,
                 new_input + CONNECTION_OFFSET,
+                context_address,
             )
             if composite_views:
                 for site, original, entry in (
+                    (0x57F58E, 0x416150, 0x100),  # active camera's in-game UI
+                    (0x57F5AC, 0x4B6640, 0x180), (0x57F5B9, 0x478540, 0x180),
+                    (0x6147EA, 0x4B75E0, 0x110), (0x61491A, 0x4B75E0, 0x110),
+                    (0x64E6C3, 0x52D7B0, 0x120),  # seed the local server's profile
+                    (0x613B83, 0x4566D0, 0x170),  # integer HUD local variable
+                    (0x61F70C, 0x4D6DA0, 0x190), (0x61F6C7, 0x4D6DA0, 0x190),
+                    (0x4E89B4, 0x566E50, 0x1A0),
+                    (0x501684, 0x4E2370, 0x1C0), (0x4FC6DA, 0x446D40, 0x1D0),
+                    *((site, 0x51B100, 0x1E0) for site in (0x428FAC,0x51F6AE,0x5342E1)),
+                    (0x4D1C3D, 0x6824F0, 0x1F0),
+                    (0x43873E, 0x4AF140, 0x200), # PC binding script notification
+                    (0x438EB9, 0x4A5F70, 0x210), (0x438ED5, 0x4A5F70, 0x210),
+                    (0x62E7EB, 0x47E700, 0x220), (0x54BA30, 0x541020, 0x230),
+                    (0x57E493, 0x416150, 0x240), # physical PC controls in private stores
+                    *((site,0x410AD0,0x250) for site in (0x438930,0x43894E,0x43896C,0x43898A)),
+                    *((site,0x44EC40,0x260) for site in (0x43893F,0x43895D,0x43897B,0x438999)),
                     (0x4DDAD5, 0x4B4FF0, 0xE0), (0x4DEB8C, 0x56D4F0, 0xF0),
                     (0x56C1BD, 0x414B50, 0x60), (0x56C297, 0x488FB0, 0x80),
                     (0x56E5C0, 0x52BF60, 0xA0), (0x56C307, 0x4AB920, 0xB0),
@@ -766,6 +822,15 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                         raise ValueError(f"Unexpected script menu call at {site:#x}")
                     pos = pe.get_offset_from_rva(rva)+1
                     struct.pack_into("<i",staged,pos,menu_address+entry-site-5)
+                for site, original, entry in (
+                    (0x617D21, "8B BC 24 28 01 00 00", 0x130),
+                    (0x617D8C, "8B 8C 24 30 01 00 00", 0x150),
+                ):
+                    rva = site - opt.ImageBase
+                    if pe.get_data(rva, 7) != bytes.fromhex(original):
+                        raise ValueError(f"Unexpected UI expression instruction at {site:#x}")
+                    pos = pe.get_offset_from_rva(rva)
+                    staged[pos:pos+7] = b"\xe9" + struct.pack("<i", menu_address+entry-site-5) + b"\x90\x90"
             menu_rva = MENU_OPEN - opt.ImageBase
             if pe.get_data(menu_rva, 7) != bytes.fromhex("51 53 55 56 33 ED 57"):
                 raise ValueError("The original menu-open entry could not be verified")
@@ -850,12 +915,14 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 (0x4F3D09, "E8 D2 34 24 00", 0x2240), # cg level reset
                 (0x4F3F55, "E8 B6 23 02 00", 0x2380),
                 (0x4F3FCE, "E8 8D 7F 03 00", 0x2340),
+                (0x485B59, "E8 A2 9E F8 FF", 0x24F0), # both HUD lists registered
                 (NATIVE_GAME_FRAME, "E8 F4 FD FF FF", CAMERA_SCOPE_ENTRY),
                 (NATIVE_CAMERA_STATE_LOAD, "A1 90 4C 98 00", CAMERA_SELECT_ENTRY),
                 (0x42C3AE, "A1 A0 50 98 00", 0xC70), # per-seat shellshock update
                 (0x42C409, "D9 EE 83 C4 10", 0xCB8), # return to the shared frame
                 (0x42C387, "E8 C4 44 08 00", 0x1DA0), # previous seat's visibility origin
                 (0x42C87F, "E8 AC 8F 14 00", 0x1DD0), # camera of the submitting local player
+                (0x42C890, "E8 EB AA 09 00", 0x2480), # first-person pose for that same view
                 (NATIVE_SCENE_VIEWER, "E8 72 6E 13 00", CAMERA_VIEWER_ENTRY),
                 (NATIVE_ACTOR_VIEWER, "E8 BA 04 06 00", CAMERA_VIEWER_ENTRY),
                 (NATIVE_SCENE_EFFECTS, "E8 FD E8 0C 00", CAMERA_EFFECTS_ENTRY),
@@ -885,6 +952,7 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
             # Inline adapters replay whole verified native instructions.
             for site, stock_hex, entry in (
                 (0x458655, "8B 72 0C DC 15 60 86 85 00", 0x2418),
+                (0x5774C4, "D9 83 38 03 00 00", 0x24B0), # first-person ADS blend (x87)
                 (0x562077, "05 00 F8 FF FF", 0x1E60),
                 (0x4F3D8E, "8B 44 24 34 8B 0D 30 61 A7 00", 0x22C0),
                 (0x4F3F04, "81 C5 60 26 00 00", 0x22E0),
@@ -904,6 +972,9 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 distance = code_va + entry - site - 5
                 staged[offset:offset + len(expected)] = (b"\xE9" + struct.pack("<i", distance)).ljust(len(expected), b"\x90")
             for site, stock, entry in (
+                (0x42C404, "E8 B7 D9 07 00", 0x88), # logical effects client
+                (0x4A9DE7, "E8 94 69 0C 00", 0x90), # update shared effect mix
+                (0x4A9E0D, "E8 1E 69 0C 00", 0x98), # release only after both end
                 (0x42C47D, "E8 8E 6B 09 00", 0x78),
                 (0x42694A, "E8 81 B8 09 00", 0x00),
                 (0x44CB7B, "E8 30 D7 11 00", 0x08),
@@ -953,6 +1024,28 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 ginit_off = pe.get_offset_from_rva(ginit_rva)
                 ginit_jump = code_va + G_INIT_GAME_ENTRY - (LOCAL_COUNT_INSTRUCTION + 5)
                 staged[ginit_off:ginit_off + 10] = b"\xE8" + struct.pack("<i", ginit_jump) + b"\x90" * 5
+                if specops_menu:
+                    offset = pe.get_offset_from_rva(0x52ef07 - opt.ImageBase)
+                    if staged[offset:offset+5] != b"\xe8"+struct.pack("<i",0x5c4750-0x52ef0c):
+                        raise ValueError("Unexpected campaign actor update")
+                    staged[offset:offset+5] = b"\xe8"+struct.pack("<i",code_va+0x2610-0x52ef0c)
+                    offset = pe.get_offset_from_rva(0x55f8a9 - opt.ImageBase)
+                    if staged[offset:offset+5] != b"\xe8"+struct.pack("<i",0x4fc8e0-0x55f8ae):
+                        raise ValueError("Unexpected overhead label lookup")
+                    staged[offset:offset+5] = b"\xe8"+struct.pack("<i",code_va+0x2648-0x55f8ae)
+                    for target, literal, sites in (
+                        (0x2680,0x853fb8,(0x48083f,0x48089e,0x6199dc,0x61a054)),
+                        (0x26b0,0x867e0c,(0x549a76,)),
+                        (0x26e0,0x865074,(0x61a079,)),
+                        (0x2710,0x838988,(0x61a119,0x64e4ac)),
+                        (0x2740,0x8669c0,(0x61a153,0x64e46c)),
+                        (0x2770,0x843610,(0x55661e,)),
+                    ):
+                        for site in sites:
+                            offset = pe.get_offset_from_rva(site - opt.ImageBase)
+                            if staged[offset:offset+5] != b"\x68"+struct.pack("<I",literal):
+                                raise ValueError(f"Unexpected campaign path at {site:#x}")
+                            staged[offset:offset+5] = b"\xe8"+struct.pack("<i",code_va+target-site-5)
             exclude_rva = NATIVE_ENTITY_EXCLUDE - opt.ImageBase
             exclude_expected = bytes.fromhex("A9 00 00 00 10 74 04 85 DB 74 60 A9 00 00 00 20 74 05 83 FB 01 74 54")
             if pe.get_data(exclude_rva, len(exclude_expected)) != exclude_expected:
@@ -1025,7 +1118,7 @@ def main():
     parser.add_argument("--guard-interface-events", action="store_true",
                         help="skip unassigned menu event entries (requires --interface-state)")
     parser.add_argument("--primary-hud-probe", action="store_true",
-                        help="test two-player admission with local HUD asset initialization limited to P1")
+                        help="register PC HUD assets once (composite views build a private guest HUD)")
     parser.add_argument("--local-entities", action="store_true",
                         help="also relocate the local entity pools and list heads")
     parser.add_argument("--view-state", action="store_true",

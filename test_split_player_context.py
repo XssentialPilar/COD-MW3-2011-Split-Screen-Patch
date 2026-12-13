@@ -11,7 +11,7 @@ from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE
 from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_EBP, UC_X86_REG_EBX, UC_X86_REG_EDI, UC_X86_REG_EDX,
                                UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP)
 
-from iw5_player_bindings import CG, CG_SIZE, CONTEXT_SIZE, HANDS
+from iw5_player_bindings import BLUR_OFFSET, CG, CG_SIZE, CONTEXT_SIZE, HANDS, SHAKE_OFFSET
 
 
 class Game:
@@ -171,6 +171,9 @@ def verify(path):
     g.put(g.source, 1)
     assert g.op(0, g.source) and g.op(1)
     assert g.word(g.guest_field(0x9A1A0C)) == 1
+    new_guest = [g.equip(1, hand) for hand in range(2)]
+    assert all(tree in g.live for obj, tree in new_guest)
+    assert all(tree not in g.live for obj, tree in secondary)
     g.op(2)
     g.op(3)
     g.call(0x464820, 0)
@@ -256,6 +259,7 @@ def verify_game_entry(path):
         g.run(0x42C3AE,0x4A9DC0)
         sp = g.cpu.reg_read(UC_X86_REG_ESP)
         expected = (0x1D37090 + 0x268*effect, start, duration)
+        assert g.word(sp+4) == owner
         assert struct.unpack("<3I",g.cpu.mem_read(sp+8,12)) == expected
         assert struct.unpack("<3I",g.cpu.mem_read(base(0x9A09DC),12)) == expected
         assert bytes(g.cpu.mem_read(other(0x9A09DC),12)) == other_before
@@ -404,6 +408,31 @@ def verify_world_body_motion(path):
     assert struct.unpack("<f",g.cpu.mem_read(0x9AC020,4))[0] == 1500
     g.op(3)
     assert project(1, 10, 11, 70, 90)[0] == 70
+    # The visible body is projected before the camera. For two parallel
+    # walks at a fixed separation, timing jitter must not change that gap.
+    g.op(3)
+    g.cpu.mem_write(0x575830,b"\xc3")
+    eyes=[]
+    def camera(cpu,pc,size,user):
+        k=g.word(cpu.reg_read(UC_X86_REG_ESP)+4)
+        origin=g.guest_field(0x984BA4) if k else 0x984BA4
+        eyes.append(struct.unpack("<f",cpu.mem_read(origin,4))[0])
+    g.cpu.hook_add(UC_HOOK_CODE,camera,begin=0x575830,end=0x575830)
+    for tick in (800,850,900):
+        for k in (0,1):
+            project(k,tick,900,100*k+tick-800,0)
+    now=900
+    for frame,dt in enumerate([5,5,7,7]*14):
+        now+=dt
+        tick=now//50*50
+        body=[project(k,tick,now,100*k+tick-800,0)[0] for k in (0,1)]
+        viewer=frame%2
+        g.put(g.model,viewer)
+        if viewer: assert g.op(1)
+        g.op(17,g.model)
+        if viewer: g.op(2)
+        assert abs(abs(body[1-viewer]-eyes[-1])-100)<0.001
+    print("PASS: walking teammate and viewer share interpolation phase across alternating passes")
     print("PASS: both world bodies between physics ticks, wrapped yaw, teleport and level restart")
 
 
@@ -454,6 +483,338 @@ def verify_hand_callback_lifetime(path):
     print("PASS: native hand teardown preserves the other seat and the guest simulation")
 
 
+def verify_camera_cadence(path):
+    g = Game(path)
+    times = []
+    for pc in (0x517EF0, 0x465090, 0x430050, 0x43D4E0, 0x575830):
+        g.cpu.mem_write(pc,b"\xc3")
+    seen = []
+    def sample(cpu, pc, size, user):
+        seat = g.word(cpu.reg_read(UC_X86_REG_ESP) + 4)
+        ps = g.guest_field(0x984B88) if seat else 0x984B88
+        times.append((g.word(ps-20),g.word(ps-12)))
+        seen.append(struct.unpack("<If8xf12x", cpu.mem_read(ps+0x18,32)) +
+                    struct.unpack("<2f", cpu.mem_read(ps+0x10C,8)))
+    g.cpu.hook_add(UC_HOOK_CODE,sample,begin=0x575830,end=0x575830)
+    for seat in (0, 1):
+        direction = 1 if seat else -1
+        client = g.arena + 0x9000 + seat * 0xBE5C
+        ps = g.guest_field(0x984B88) if seat else 0x984B88
+        g.put(g.source+0x104, seat)
+        for tick, x, v, cycle in ((950,0,60,250),(1000,5,140,6)):
+            g.put(g.source, tick)
+            g.put(g.source+0x18,0x1200 | cycle)
+            g.cpu.mem_write(g.source+0x1c,struct.pack("<f",x))
+            g.cpu.mem_write(g.source+0x28,struct.pack("<f",v))
+            g.cpu.mem_write(g.source+0x10c,struct.pack("<2f",10,179*direction))
+            assert g.op(18,g.source)
+        # The acknowledged and most recent commands straddle the ring boundary.
+        g.put(client+0x1070,64)
+        accepted = client+0x70+63*64
+        current = client+0x70
+        g.put(accepted,1000)
+        g.put(accepted+12,65530)
+        g.put(current+8,182)
+        g.put(current+12,(65530+direction*364)&65535)
+        g.put(g.model,seat)
+        before = bytes(g.cpu.mem_read(ps,0x120))
+        for now in (1020,1035,1049):
+            g.put(0x984B78,now)
+            g.put(current,now)
+            if seat: assert g.op(1)
+            g.op(17,g.model)
+            if seat: g.op(2)
+            assert bytes(g.cpu.mem_read(ps,0x120)) == before
+        a,b,c=seen[-3:]
+        assert a[0] == 0x12FC and b[0] == 0x1200 and c[0] == 0x1203
+        assert 0 < a[1] < b[1] < c[1] < 5 and abs(b[1]-2)<0.001
+        assert abs(b[2]-100)<0.001 and abs(b[3]-11)<0.01 and abs(b[4]+179*direction)<0.01
+        # Missing acknowledgments must never borrow the other client's input.
+        g.put(accepted,999)
+        if seat: assert g.op(1)
+        g.op(17,g.model)
+        if seat: g.op(2)
+        assert seen[-1][3:] == (10.,179.*direction)
+        g.put(accepted,1000)
+        g.put(0x1C00ED4,1)
+        if seat: assert g.op(1)
+        g.op(17,g.model)
+        if seat: g.op(2)
+        assert seen[-1][3:] == (10.,179.*direction)
+        g.put(0x1C00ED4,0)
+
+        # Run a 20 Hz simulation against three presentation rates. The
+        # client should track the current command, while the eye remains
+        # strictly between confirmed positions even on the tick boundary.
+        for fps in (60, 90, 120):
+            start = 2000 + fps * 100
+            g.cpu.mem_write(g.source+0x28,struct.pack("<f",100.0))
+            for ms in range(0, 650, 50):
+                g.put(g.source,start+ms)
+                g.cpu.mem_write(g.source+0x1C,struct.pack("<f",ms*0.1))
+                g.cpu.mem_write(g.source+0x10C,struct.pack("<2f",0,direction*ms*360/65536))
+                g.put(accepted,start+ms)
+                g.put(accepted+12,(direction*ms)&65535)
+                assert g.op(18,g.source)
+                if ms < 100: continue
+                for frame in range(ms*fps//1000, (ms+50)*fps//1000+1):
+                    t = round(frame*1000/fps)
+                    if not ms <= t < ms+50: continue
+                    g.put(0x984B78,start+t)
+                    g.put(current,start+t)
+                    g.put(current+12,(direction*t)&65535)
+                    if seat: assert g.op(1)
+                    g.op(17,g.model)
+                    if seat: g.op(2)
+                    assert abs(seen[-1][1] - (t-60)*0.1) < 0.001
+                    assert abs(seen[-1][4] - direction*t*360/65536) < 0.001
+        # Both clients see the full interval between their own views. The
+        # original per-pass time must survive even a second sample at time t.
+        frames = [18000]
+        for dt in [10,14]*12:
+            frames.append(frames[-1]+dt)
+        last = 17850
+        positions = []
+        for index,now in enumerate(frames):
+            while last+50 <= now:
+                last += 50
+                g.put(g.source,last)
+                g.cpu.mem_write(g.source+0x1C,struct.pack("<f",(last-17850)*0.1))
+                assert g.op(18,g.source)
+            g.put(0x984B74,5)
+            g.put(0x984B78,now)
+            g.put(0x984B7C,now-5)
+            if seat: assert g.op(1)
+            g.op(17,g.model)
+            previous=frames[index-1] if index else now-5
+            assert times[-1] == (now-previous,previous), (seat,index,times[-1])
+            positions.append(seen[-1][1])
+            if index==len(frames)-1:
+                g.op(17,g.model)
+                assert times[-1]==(0,now) and positions[-1]==seen[-1][1]
+            if seat: g.op(2)
+            assert (g.word(0x984B74),g.word(0x984B7C))==(5,now-5)
+        steps=[b-a for a,b in zip(positions[8:],positions[9:])]
+        assert all(1.05 < d < 1.35 for d in steps), steps
+        assert abs(positions[-1]-(frames[-1]-17910)*0.1)<0.21
+        # A pause resets both the phase and prior timestamp. Do not pay
+        # back elapsed wall time when animation and gameplay resume.
+        now=frames[-1]+1000
+        g.put(0x984B78,now)
+        if seat: assert g.op(1)
+        g.op(17,g.model)
+        assert times[-1]==(5,now-5)
+        if seat: g.op(2)
+    print("PASS: private camera intervals, alternating 10/14 ms jitter, duplicate time and clock restore")
+    print("PASS: direct local look for both seats, command and gait wrap, velocity and raw pose restore")
+    print("PASS: 20 Hz physics with 60/90/120 Hz camera samples, menu and missing input guards")
+
+
+def verify_first_person_aim(path):
+    """Check x87 blend, camera and hand pose with opposite inputs on both seats."""
+    g = Game(path)
+    for pc in (0x517EF0,0x465090,0x430050,0x43D4E0,0x575830,0x4C7380):
+        g.cpu.mem_write(pc,b"\xc3")
+    scope = g.arena+0x33000+176
+    result = g.model+0x500
+    # Capture ST(0) at the actual return to the native blend.
+    g.cpu.mem_write(0x5774CA,b"\xd9\x1d"+struct.pack("<I",result)+b"\xc3")
+    def read(addr):
+        return struct.unpack("<f",g.cpu.mem_read(addr,4))[0]
+    def blend():
+        g.cpu.reg_write(UC_X86_REG_EBX,ps)
+        g.call(0x5774C4)
+        return read(result)
+    samples=[]
+    def observe(cpu,pc,size,user):
+        samples.append((pc,read(ps+0x338)))
+    for pc in (0x575830,0x4C7380):
+        g.cpu.hook_add(UC_HOOK_CODE,observe,begin=pc,end=pc)
+    g.put(0x96F0A0,1)
+    g.put(0x984B74,5)
+    prev=0
+    for tick,frac in enumerate((0,.5,1,1,.5,0,0),20):
+        for seat in (0,1):
+            g.put(g.source+0x104,seat)
+            g.put(g.source,tick*50)
+            g.cpu.mem_write(g.source+0x338,struct.pack("<f",abs(seat-frac)))
+            assert g.op(18,g.source)
+        for dt in range(0,50,10):
+            for seat in (0,1):
+                ps=g.guest_field(0x984B88) if seat else 0x984B88
+                g.put(scope,seat+1)
+                g.put(0x984B78,tick*50+dt)
+                if seat: assert g.op(1)
+                raw=abs(seat-frac)
+                expected=abs(seat-(prev+(frac-prev)*dt/50))
+                assert read(ps+0x338)==raw
+                assert abs(blend()-expected)<1e-5
+                samples.clear()
+                for call in (0x42C87F,0x42C890):
+                    g.call(g.target(call),0)
+                    assert read(ps+0x338)==raw
+                assert [x[0] for x in samples]==[0x575830,0x4C7380],samples
+                assert all(abs(x[1]-expected)<1e-5 for x in samples),samples
+                g.put(ps+0x330,5)
+                assert blend()==raw
+                g.put(ps+0x330,0)
+                g.put(scope,0)
+                assert blend()==raw
+                if seat: g.op(2)
+        prev=frac
+    print("PASS: opposite ADS transitions, native x87 blend, camera, hands, item switch and solo")
+
+
+def verify_first_person_cadence(path):
+    """Run the native 4C7380 -> 5786A0 -> 4699F0 -> 64D796 path.
+
+    Stop the bob calculation after the engine reads its input byte. Asset,
+    camera and renderer leaves have no live device in this x86 test.
+    """
+    g = Game(path)
+    for pc in (0x517EF0,0x465090,0x430050,0x43D4E0,0x575830,0x578900,
+               0x64CE90,0x64D030,0x64D560,0x64D900,0x64D9C0,0x578CC0,0x578830,0x47E800):
+        g.cpu.mem_write(pc,b"\xc3")
+    g.cpu.mem_write(0x4D4A70,b"\xb8\x01\0\0\0\xc3")
+    g.cpu.mem_write(0x64D79E,b"\x5f\x83\xc4\x08\xc3")
+    scope = g.arena+0x33000+176
+    camera, hands = g.target(0x42C87F), g.target(0x42C890)
+    g.put(0x96F0A0,1)
+    samples=[]
+    def observe(cpu,pc,size,user):
+        params=cpu.reg_read(UC_X86_REG_ESI)
+        ps=g.word(params)
+        seconds=struct.unpack("<f",cpu.mem_read(params+8,4))[0]
+        samples.append((ps,cpu.reg_read(UC_X86_REG_EAX),round(seconds*1000),
+                        g.word(ps-12),struct.unpack("<f",cpu.mem_read(ps+0x1c,4))[0]))
+    g.cpu.hook_add(UC_HOOK_CODE,observe,begin=0x64D79E,end=0x64D79E)
+    for seat in (0,1):
+        g.put(g.source+0x104,seat)
+        for tick,bob in ((950,248),(1000,12)):
+            g.put(g.source,tick)
+            g.put(g.source+0x18,0x1200+((bob+64*seat)&255))
+            g.cpu.mem_write(g.source+0x1c,struct.pack("<f",tick-950+seat*100))
+            assert g.op(18,g.source)
+    for now in (1010,1020,1030,1040,1050):
+        for seat in (0,1):
+            g.put(scope,seat+1)
+            g.put(0x984B74,5)
+            g.put(0x984B78,now)
+            g.put(0x984B7C,now-5)
+            if seat: assert g.op(1)
+            ps=g.guest_field(0x984B88) if seat else 0x984B88
+            before=bytes(g.cpu.mem_read(ps-20,0x134))
+            g.call(camera,0)
+            assert bytes(g.cpu.mem_read(ps-20,0x134))==before
+            count=len(samples)
+            g.call(hands,0)
+            assert len(samples)==count+1
+            dt=5 if now==1010 else 10
+            expected=(ps,(248+64*seat+(now-1010)*2//5)&255,dt,now-dt)
+            assert samples[-1][:4]==expected,(samples[-1],expected)
+            assert abs(samples[-1][4]-(now-1010+100*seat))<0.0001
+            assert bytes(g.cpu.mem_read(ps-20,0x134))==before
+            if seat: g.op(2)
+    # Consumed sample, stale timestamp and solo path must use the native pose.
+    for tag,change in ((1,0),(1,1),(0,0)):
+        g.put(scope,1)
+        if change or not tag: g.call(camera,0)
+        g.put(scope,tag)
+        g.put(0x984B78,1050+change)
+        g.call(hands,0)
+        assert samples[-1][:3]==(0x984B88,12,5)
+    print("PASS: native first-person gait, origin and elapsed time on both seats, restoration and solo")
+
+
+def verify_damage_effects(path):
+    g = Game(path)
+    g.put(0x9310F0, 2)
+    g.put(g.source + 0x104, 1)
+    g.put(g.source, 1000)
+    g.op(0, g.source)
+    blur = g.guest + BLUR_OFFSET
+    shake = g.guest + SHAKE_OFFSET
+    # A real shake origin from Resistance. Its Y component used to alias
+    # the guest radius. Neither starting nor clearing a shake may change it.
+    assert g.word(0x54C668) == shake and g.word(0x4240F3) == shake
+    assert g.word(0x41F03B) == g.word(0x4E3880) == shake
+    assert g.word(0x536A10) == blur + 24
+    g.cpu.mem_write(shake + 24, struct.pack("<f", -514956.0625))
+    g.cpu.mem_write(shake + 0x94, b"Q" * 0x94)
+    g.put(0x984B78, 1000)
+    g.put(g.guest_field(0x984B78), 1050)
+    g.put(0x98F9A4, 0x40800000)  # host starts at 4
+    g.put(g.guest_field(0x98F9A4), 0x40000000)  # guest starts at 2
+    for seat in range(2):
+        g.call(0x4FC4F0, seat, 200, 0, 0, 1)
+    assert g.word(blur + 8) == 1000 and g.word(blur + 28 + 8) == 1050
+    assert g.word(blur + 16) == 0x40800000 and g.word(blur + 28 + 16) == 0x40000000
+    g.call(0x4E3870, 0)
+    assert g.word(shake + 24) == 0 and g.word(shake + 0x94) == 0x51515151
+    g.cpu.mem_write(0x575830, b"\xc3")
+    for ms, expected in ((1150, 1.), (1250, 0.), (5000, 0.)):
+        g.put(0xA86184, ms)
+        g.put(g.source, 1)
+        g.op(17, g.source)  # no input or UI tick while down
+        assert struct.unpack("<f",g.cpu.mem_read(blur + 28 + 24, 4))[0] == expected
+    assert g.word(blur + 8) == 1000
+    g.call(0x4AD540, 1)
+    assert g.word(blur + 8) == 1000 and g.word(blur + 28 + 8) == 0
+    g.op(3)
+    assert not any(g.cpu.mem_read(shake + 0x94, 0x94))
+    print("PASS: private blur starts, shake banks, idle J2 fade to zero and map cleanup")
+
+
+def verify_effect_audio(path):
+    g = Game(path)
+    g.put(0x9310F0, 2)
+    g.put(g.source + 0x104, 1)
+    g.put(g.source, 1000)
+    g.op(0, g.source)
+    bases = (int, g.guest_field)
+    params = (0x1D37090 + 0x268, 0x1D37090 + 0x268 * 5)
+    calls = []
+    def observe(cpu, pc, size, user):
+        seat = int(g.word(g.guest + 0x388D4) != 0)
+        if pc == 0x570780:
+            assert cpu.reg_read(UC_X86_REG_EAX) == params[seat]
+            assert cpu.reg_read(UC_X86_REG_EBX) == g.word(0xA86184) - 1000
+            assert g.word(cpu.reg_read(UC_X86_REG_ESP) + 4) == 60000
+            calls.append(seat)
+        else:
+            calls.append(None)
+    for pc in (0x570730, 0x570780):
+        g.cpu.mem_write(pc, b"\xc3")
+        g.cpu.hook_add(UC_HOOK_CODE, observe, begin=pc, end=pc)
+    for seat, base in enumerate(bases):
+        g.put(params[seat] + 0x20, 1)
+        g.put(base(0x9A09DC), params[seat])
+        g.put(base(0x9A09E4), 60000)
+    # Alternate presentation while J2 is down, then both, then J1 alone.
+    for active, expected in ((2, 1), (3, 1), (1, 0), (0, None), (1, 0), (3, 0), (2, 1)):
+        for seat, base in enumerate(bases):
+            g.put(base(0x9A09E0), 1000 if active & (1 << seat) else 0)
+        for view in (0, 1, 0, 1):
+            g.put(0xA86184, 1050 + 10 * len(calls))
+            g.put(0x984B78, g.word(0xA86184))
+            if view:
+                assert g.op(14)
+            before = g.word(g.guest + 0x388D4)
+            g.call(g.target(0x42C404), 0, params[view], g.word(bases[view](0x9A09E0)), 60000)
+            assert calls[-1] == expected and g.word(g.guest + 0x388D4) == before
+            if view:
+                g.op(15)
+    g.put(0xA86184, 62000)
+    g.call(g.target(0x42C404), 0, params[0], 0, 0)
+    assert calls[-1] is None  # expired guest cannot pin the mix
+    g.put(0x9310F0, 1)
+    g.put(0xA86184, 1200)
+    g.call(g.target(0x42C404), 0, params[0], 0, 0)
+    g.call(g.target(0x42C404), 0, params[0], 1000, 60000)
+    assert calls[-2:] == [None, 0] and len(calls) == 31
+    print("PASS: shared mix continuity in both down orders, recovery, expiration and solo")
+
+
 if __name__ == "__main__":
     verify(sys.argv[1])
     verify_guest_camera(sys.argv[1])
@@ -463,3 +824,8 @@ if __name__ == "__main__":
     verify_hand_callback_lifetime(sys.argv[1])
     verify_command_publication(sys.argv[1])
     verify_game_entry(sys.argv[1])
+    verify_camera_cadence(sys.argv[1])
+    verify_first_person_cadence(sys.argv[1])
+    verify_first_person_aim(sys.argv[1])
+    verify_damage_effects(sys.argv[1])
+    verify_effect_audio(sys.argv[1])

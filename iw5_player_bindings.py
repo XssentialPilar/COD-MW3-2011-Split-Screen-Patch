@@ -13,7 +13,10 @@ CG = 0x96F098
 CG_SIZE = 0x388AC
 HANDS = 0xA7606C
 HANDS_SIZE = 0x28
-CONTEXT_SIZE = 0x38B98
+BLUR_OFFSET = 0x38C98
+SHAKE_OFFSET = BLUR_OFFSET + 2 * 0x1C
+FIRST_PERSON_OFFSET = SHAKE_OFFSET + 2 * 0x94 + 4 + 2 * 16
+CONTEXT_SIZE = FIRST_PERSON_OFFSET + 2 * (72 + 24 + 4)  # hand sample, aim history and draw fraction
 THREAD_OFFSET = CG_SIZE + HANDS_SIZE
 HANDLE_MAP_SIZE = 0x1008
 REGIONS = (("player cg", CG, CG + CG_SIZE),
@@ -55,6 +58,19 @@ def bind_player_contexts(pe, staged, decoded, data, code_va, code, context_entry
         offset = checked(site, prefix + struct.pack("<I", old))
         struct.pack_into("<I", staged, offset + len(prefix), new)
 
+    # These globals are outside cg. PC has just one of each: indexing the
+    # second blur with stride 0x1C formerly landed inside the first shake.
+    # Rebase every producer, tick, clear, save and sample as a unit.
+    for site, prefix, field in (
+        (0x463FC3, "83 3C B5", 4), (0x463FCB, "8D 34 B5", 0),
+        (0x4AD54F, "8D 04 8D", 0), (0x4FC503, "3B 3C B5", 0),
+        (0x4FC50A, "8D 34 B5", 0), (0x536A0D, "D9 04 8D", 0x18),
+    ):
+        edit_literal(site, prefix, 0x952894 + field, data + BLUR_OFFSET + field)
+    for site, prefix in ((0x41F03A, "05"), (0x4240F1, "81 C1"),
+                         (0x4E387F, "05"), (0x54C666, "81 C3")):
+        edit_literal(site, prefix, 0x9528B0, data + SHAKE_OFFSET)
+
     handles = data + CONTEXT_SIZE
     for site, prefix in HANDLE_MAP_OPERANDS:
         edit_literal(site, prefix, 0x17BBEC0, handles)
@@ -71,9 +87,14 @@ def bind_player_contexts(pe, staged, decoded, data, code_va, code, context_entry
         # Save flags and EAX, compare the thread actually presenting J2 with
         # the current x86 TEB.ClientId.UniqueThread, then replay the original
         # instruction with the original stack, flags and register values.
-        select = (bytes.fromhex("9C 50 64 A1 24 00 00 00 3B 05") +
-                  struct.pack("<I", data + THREAD_OFFSET) + b"\x58\x74" +
-                  bytes([1 + len(native) + 5]))
+        if site in (0x4FC524, 0x4FC529):
+            # scr_blur may arrive outside the draw scope. After pushfd the
+            # explicit client argument of 4FC4F0 is at [esp+14h].
+            select = bytes.fromhex("9C 83 7C 24 14 01")
+        else:
+            select = (bytes.fromhex("9C 50 64 A1 24 00 00 00 3B 05") +
+                      struct.pack("<I", data + THREAD_OFFSET) + b"\x58")
+        select += bytes([0x74, 1 + len(native) + 5])
         code.extend(select + b"\x9d" + native)
         code.extend(jump(code_va + len(code), site + len(native)))
         code.extend(b"\x9d" + guest)

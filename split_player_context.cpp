@@ -6,6 +6,7 @@ using Byte = unsigned char;
 static_assert(sizeof(void*) == 4);
 
 #include "split_local_motion.hpp"
+#include "split_local_menu.h"
 
 namespace {
 using namespace split_motion;
@@ -33,6 +34,18 @@ struct Hand {
     int animation;
     Word state;
 };
+struct Blur {
+    Word priority, timeBase, start, end;
+    float from, target, current;
+};
+struct Shake { Word words[0x94 / 4]; };
+// The first-person draw follows the camera, with unrelated native work in
+// between. Carry the visual sample across that gap, never a live PS pointer.
+struct FirstPersonFrame {
+    MotionSample pose;
+    Word stamp, elapsed, commandTime, valid;
+};
+static_assert(sizeof(FirstPersonFrame) == 72);
 struct Storage {
     Cg guest;
     Hand hands[2];
@@ -44,12 +57,24 @@ struct Storage {
     struct { Word time; const void* object; } animationClock[2][2];
     SeatMotion motion[2];
     SeatMotion bodyMotion[2];
+    Blur blur[2];
+    Shake shake[2];
+    Word mixOwner; // 0 idle, 1 host, 2 guest
+    ViewClock clock[2];
+    FirstPersonFrame firstPerson[2];
+    AimTrack aim[2];
+    Word drawAim[2];
 };
 static_assert(sizeof(Cg) == cgBytes && sizeof(Hand) == 0x14);
 static_assert(__builtin_offsetof(Storage, ownerThread) == 0x388D4);
 static_assert(__builtin_offsetof(Storage, presentation) == 0x388E0);
 static_assert(__builtin_offsetof(Storage, motion) == 0x38908);
-static_assert(sizeof(Storage) == 0x38B98);
+static_assert(sizeof(Blur) == 0x1C && sizeof(Shake) == 0x94);
+static_assert(__builtin_offsetof(Storage, blur) == 0x38C98);
+static_assert(__builtin_offsetof(Storage, shake) == 0x38CD0);
+static_assert(__builtin_offsetof(Storage, clock) == 0x38DFC);
+static_assert(__builtin_offsetof(Storage, firstPerson) == 0x38E1C);
+static_assert(sizeof(AimTrack)==24 && sizeof(Storage) == 0x38EE4);
 static_assert(firstSnapshot + 2 * psBytes == 0x984B6C);
 static_assert(predicted + psBytes == 0x98F8DC);
 
@@ -92,6 +117,12 @@ void releaseGuest() {
     releaseGuestHands();
     clearWords(s.motion, sizeof(s.motion));
     clearWords(s.bodyMotion, sizeof(s.bodyMotion));
+    clearWords(s.clock, sizeof(s.clock));
+    clearWords(s.firstPerson, sizeof(s.firstPerson));
+    clearWords(s.aim, sizeof(s.aim));
+    clearWords(&s.blur[1], sizeof(Blur));
+    clearWords(&s.shake[1], sizeof(Shake));
+    s.mixOwner = 0;
     s.ready = 0;
     s.initialized = 0;
     clearWords(&s.guest, sizeof(s.guest));
@@ -142,8 +173,18 @@ Word publish(const Word* source) {
         current = current == first ? second : first;
     }
     if (!nativeSnapshot) copyWords(current, source, psBytes);
+    // The PC selector is normally changed by keyboard commands on client
+    // zero. The guest switches through its own command queue. Keep the
+    // inventory HUD on the server-confirmed item, including on replay.
+    const Word item=source[0x330/4];
+    if (g.at(0x9945BC)!=item && !(source[0x334/4]&2u)) {
+        g.at(0x9945BC)=item;
+        g.at(0x9945C0)=0;
+        g.at(0x9950C8)=0; // renew native inventory fade in enterGuest()
+    }
     copyWords(&g.at(predicted), source, psBytes);
     recordMotion(s.motion[1], playerPose(source));
+    s.aim[1].record(source,s.motion[1].count>1);
     if (!s.ready) {
         // Seed event cursors at join, before any guest presentation callbacks.
         const Word saved = s.ownerThread;
@@ -153,6 +194,22 @@ Word publish(const Word* source) {
     }
     s.ready = 1;
     return reinterpret_cast<Word>(&g.at(predicted));
+}
+
+bool cameraPlaying(Word seat) {
+    const bool ui = (*reinterpret_cast<const Word*>(LOCAL_CONNECTION_BASE) & 0x10) ||
+                    *reinterpret_cast<const int*>(0x1C00ED4)>0;
+    return storage().motion[seat].count>1 && !local_menu::blocksInput(seat,ui);
+}
+
+// 4C3010 prepares both bodies before 42C49B selects the actual viewer.
+// Preview that viewer's phase without advancing either clock. Only the
+// later camera callback commits a timestamp. This keeps the other player's
+// body on the same interpolation timeline as the world seen by this viewer.
+float previewPhase(Word viewer, Word now) {
+    ViewClock preview = storage().clock[viewer];
+    preview.advance(now,host().at(0x984B74),cameraPlaying(viewer));
+    return preview.phase;
 }
 
 // The authoritative playerState already contains the result of this seat's input.
@@ -167,6 +224,7 @@ Word publishLocalSeat(const Word* authority) {
     } else {
         copyWords(&host().at(predicted), authority, psBytes);
         recordMotion(s.motion[0], playerPose(authority));
+        s.aim[0].record(authority,s.motion[0].count>1);
     }
     const Word saved = s.ownerThread;
     s.ownerThread = seat ? threadId() : 0;
@@ -179,7 +237,8 @@ Word publishLocalSeat(const Word* authority) {
     __builtin_memcpy(body.origin, pose + 0x10, sizeof(body.origin));
     __builtin_memcpy(body.angles, pose + 0x1C, sizeof(body.angles));
     recordMotion(s.bodyMotion[seat], body);
-    const MotionSample display = cameraMotion(s.bodyMotion[seat], host().at(0x984B78));
+    const Word now = host().at(0x984B78);
+    const MotionSample display = cameraMotion(s.bodyMotion[seat], now, previewPhase(1-seat,now));
     __builtin_memcpy(pose + 0x10, display.origin, sizeof(display.origin));
     __builtin_memcpy(pose + 0x1C, display.angles, sizeof(display.angles));
     s.ownerThread = saved;
@@ -212,23 +271,119 @@ void prepareViewOrigin(Cg& g, const MotionSample& view) {
     if (&g != &host()) bindGuestSkeletonOrigin(g);
 }
 
+void setCameraPose(Word* ps, const MotionSample& pose) {
+    ps[0x18 / 4] = pose.bobCycle;
+    __builtin_memcpy(ps + 0x1C/4, pose.origin, sizeof(pose.origin));
+    __builtin_memcpy(ps + 0x28/4, pose.velocity, sizeof(pose.velocity));
+    __builtin_memcpy(ps + 0x11C/4, &pose.eyeHeight, 4);
+    __builtin_memcpy(ps + 0x10C/4, pose.angles, sizeof(pose.angles));
+}
+
 void buildLocalCamera(Word seat) {
     Storage& s = storage();
     Cg& cg = seat ? s.guest : host();
     const auto build = reinterpret_cast<void (*)(Word)>(0x575830);
+    // The PC tick at 45E134 belongs to the input path. J2 can be idle or
+    // downed without receiving that tick. Interpolate by absolute time before
+    // the camera samples the radius, including the final transition to zero.
+    if (s.blur[seat].start)
+        reinterpret_cast<void (*)(Word)>(0x463FB0)(seat);
     const SeatMotion& motion = s.motion[seat];
+    auto& frame = s.firstPerson[seat];
+    frame.valid = 0;
     if (!motion.count) { build(seat); return; }
-    const MotionSample view = cameraMotion(motion, cg.at(0x984B78));
+    const Word now = cg.at(0x984B78);
     Word* ps = &cg.at(predicted);
     const MotionSample saved = playerPose(ps);
-    __builtin_memcpy(ps + 0x1C/4, view.origin, sizeof(view.origin));
-    __builtin_memcpy(ps + 0x11C/4, &view.eyeHeight, 4);
-    __builtin_memcpy(ps + 0x10C/4, view.angles, sizeof(view.angles));
+    const bool playing=cameraPlaying(seat);
+    ViewClock& clock=s.clock[seat];
+    const Word step=cg.at(0x984B74), previous=cg.at(0x984B7C);
+    const Word elapsed=clock.advance(now,step,playing);
+    MotionSample view = cameraMotion(motion, now, clock.phase);
+    if (playing) {
+        const auto* client = reinterpret_cast<const Word*>(LOCAL_CLIENT_BASE + seat * LOCAL_CLIENT_STRIDE);
+        applyLocalLook(view, saved, client, now);
+    }
+    const Word rawAim = ps[0x338/4];
+    s.drawAim[seat] = s.aim[seat].visual(ps,now);
+    ps[0x338/4] = s.drawAim[seat];
+    setCameraPose(ps, view);
     prepareViewOrigin(cg, view);
+    // 4E62D0 updates the game clock per pass. Consumers within 575830
+    // (57490B, 574EEF, 575377) need this view's previous sample instead.
+    cg.at(0x984B74)=elapsed;
+    cg.at(0x984B7C)=now-elapsed;
     build(seat);
-    __builtin_memcpy(ps + 0x1C/4, saved.origin, sizeof(saved.origin));
-    __builtin_memcpy(ps + 0x11C/4, &saved.eyeHeight, 4);
-    __builtin_memcpy(ps + 0x10C/4, saved.angles, sizeof(saved.angles));
+    ps[0x338/4] = rawAim;
+    cg.at(0x984B74)=step;
+    cg.at(0x984B7C)=previous;
+    setCameraPose(ps, saved);
+    copyWords(reinterpret_cast<Word*>(&frame.pose),reinterpret_cast<const Word*>(&view),sizeof(view));
+    frame.stamp = now;
+    frame.elapsed = elapsed;
+    frame.commandTime = saved.time;
+    frame.valid = 1;
+}
+
+// 4C7380 builds the viewmodel after 575830 has returned. 5786BA reads
+// cg.frametime, 64D796 reads PS.bobCycle, and 47E8EE reads the eye origin.
+// Use precisely the camera's sample. No second interpolation or XAnim tick.
+void drawFirstPerson(Word seat, Word client) {
+    auto draw = reinterpret_cast<void (*)(Word)>(0x4C7380);
+    Storage& s = storage();
+    auto& frame = s.firstPerson[seat];
+    Cg& cg = seat ? s.guest : host();
+    Word* ps = &cg.at(predicted);
+    const bool current = frame.valid && frame.stamp == cg.at(0x984B78) &&
+                         frame.commandTime == ps[0] && frame.pose.movement == ps[1];
+    frame.valid = 0;
+    if (!current) { draw(client); return; }
+    const MotionSample saved = playerPose(ps);
+    const Word step = cg.at(0x984B74), previous = cg.at(0x984B7C);
+    const Word rawAim = ps[0x338/4];
+    ps[0x338/4] = s.drawAim[seat];
+    setCameraPose(ps, frame.pose);
+    cg.at(0x984B74) = frame.elapsed;
+    cg.at(0x984B7C) = frame.stamp - frame.elapsed;
+    draw(client);
+    ps[0x338/4] = rawAim;
+    cg.at(0x984B74) = step;
+    cg.at(0x984B7C) = previous;
+    setCameraPose(ps, saved);
+}
+
+// Native 570780 controls one device-wide channel priority and reverb slot.
+// Keep the current source through overlapping effects, independent of the
+// camera being drawn. The native function still owns fades, loops and tails.
+bool audible(Cg& cg, Word now) {
+    const Word start = cg.at(0x9A09E0);
+    const Word elapsed = now - start;
+    if (!start || static_cast<int>(elapsed) < 0) return false;
+    const auto* params = reinterpret_cast<const Byte*>(cg.at(0x9A09DC));
+    if (!params || !params[0x20]) return false;
+    const Word mixTail = *reinterpret_cast<const Word*>(params + 0x244) +
+                         *reinterpret_cast<const Word*>(params + 0x128);
+    const Word loopTail = *reinterpret_cast<const Word*>(params + 0x248) +
+                          *reinterpret_cast<const Word*>(params + 0x24C);
+    return elapsed <= cg.at(0x9A09E4) + (mixTail > loopTail ? mixTail : loopTail);
+}
+
+// The assembly adapter restores ownerThread after the native audio call.
+Word bindEffectMix() {
+    Storage& s = storage();
+    const Word now = *reinterpret_cast<const Word*>(0xA86184);
+    const bool first = audible(host(), now);
+    const bool second = audible(s.guest, now);
+    const Word old = s.mixOwner;
+    const Word next = second && (!first || old == 2) ? 2 : (first ? 1 : 0);
+    if (old && next && old != next)
+        (old == 2 ? s.guest : host()).at(0x9A0A00) = 0; // retired end-sound latch
+    s.mixOwner = next;
+    // On the last release, clear the latch belonging to the former owner.
+    const bool guest = (next ? next : old) == 2;
+    if (guest) s.guest.at(0x984B78) = host().at(0x984B78);
+    s.ownerThread = guest ? threadId() : 0;
+    return next ? reinterpret_cast<Word>(&(guest ? s.guest : host()).at(0x9A09DC)) : 0;
 }
 
 Word enterGuest() {
@@ -243,10 +398,22 @@ Word enterGuest() {
     // The native view setup writes the viewport before the draw callback.
     copyWords(&g.at(refdef), &host().at(refdef), 0x10);
     g.at(0x98F9A0) = g.at(0x984B78);
-    prepareViewOrigin(g, cameraMotion(s.motion[1], g.at(0x984B78)));
+    const Word now = g.at(0x984B78);
+    prepareViewOrigin(g, cameraMotion(s.motion[1], now, previewPhase(1,now)));
     s.sceneRef = reinterpret_cast<Word>(&g.at(refdef));
     s.presentation = 1;
     s.ownerThread = threadId();
+    // PC can leave the guest without an initial inventory event. 4813E6
+    // fades the items over the last 700 ms, then 55F065 clears the timer.
+    // Renew halfway through the configured lifetime to avoid a periodic
+    // fade-out on idle controllers. Native events still supply all values.
+    if (now && g.at(0x9945A4) && g.at(predicted+4)<6 &&
+        !(g.at(predicted+0x10)&0x4000)) {
+        const Word last=g.at(0x9950C8);
+        const auto* fade=*reinterpret_cast<const float* const*>(0xA86ABC);
+        if (!last || (fade && fade[3]>0 && now>last && now-last>=fade[3]*500.f))
+            reinterpret_cast<void (*)(Word,Word)>(0x49E350)(1,1);
+    }
     return 1;
 }
 
@@ -278,6 +445,9 @@ Word nativeCallback(Word op, const Word* args) {
         case 11: result = reinterpret_cast<Two>(0x4662B0)(args[0], args[1]); break;
         case 12: result = reinterpret_cast<Three>(0x42D370)(args[0], args[1], args[2]); break;
         case 13: result = reinterpret_cast<Two>(0x555E90)(args[0], args[1]); break;
+        case 24: case 25:
+            result=reinterpret_cast<Two>(op==24 ? 0x410ad0 : 0x44ec40)(1,args[1]);
+            break;
         default: result = 0; break;
     }
     s.ownerThread = oldThread;
@@ -294,9 +464,13 @@ extern "C" __attribute__((section(".entry"))) Word split_player_context(
         case 3: if (storage().initialized)
                     releaseGuest();
                 break;
+        case 24: case 25:
+            if (!storage().ready || source[1]>=4) return 0;
+            return nativeCallback(op,source);
         case 4: case 5: case 6: case 7: case 10: case 11: case 12: case 13:
             return nativeCallback(op, source);
         case 18: return publishLocalSeat(source);
+        case 21: return bindEffectMix();
         case 20: {
             Cg& guest = storage().guest;
             if (!storage().ready || !guest.at(refdef + 8)) return 0;
@@ -310,6 +484,16 @@ extern "C" __attribute__((section(".entry"))) Word split_player_context(
             break;
         }
         case 17: if (*source < 2) buildLocalCamera(*source); break;
+        case 22: if (*source < 2) drawFirstPerson(source[0],source[1]); break;
+        case 23: {
+            // Feed the same fraction to the native animation blend at 5774C4,
+            // before camera construction, without modifying the simulation.
+            Storage& s = storage();
+            const Word seat = s.ownerThread == threadId() ? 1u : 0u;
+            Cg& cg = seat ? s.guest : host();
+            if (source != &cg.at(predicted)) return source[0x338/4];
+            return s.aim[seat].visual(source,cg.at(0x984B78));
+        }
         case 16: {
             // 40CE3F advances one hand's DObj. Render frames alternate, and
             // snapshot callbacks can also reach this point at the same time.
@@ -329,6 +513,8 @@ extern "C" __attribute__((section(".entry"))) Word split_player_context(
         case 14: {
             Storage& s = storage();
             if (!s.ready || s.ownerThread) return 0;
+            copyWords(&s.guest.at(0x984B70), &host().at(0x984B70), 0x10);
+            s.guest.at(0x99507C) = 0; // host clears its own transient at 42C40E
             s.presentation = 2; // Native effect update before shared frame services.
             s.ownerThread = threadId();
             return 1;

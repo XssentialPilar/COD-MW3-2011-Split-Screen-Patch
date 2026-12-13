@@ -1,10 +1,11 @@
 // Runs on the original UI thread just before a menu opens, plus every UI frame.
 // Implements:
-// - Full Special Ops Profile Manager (Create / Select / Delete / Safe Atomic Per-Profile Saves)
-//   appearing immediately upon clicking Special Ops
+// - Optional profile selection from sign-in and atomic per-profile saves
 // - Complete decoupling of Solo Play vs Split Screen (splitSessionActive at +64)
 // - Native Xbox (XInput) + PlayStation (DS3/DS4/DualSense via winmm) + Keyboard (Tab) join support
 #include "split_profile_store.hpp"
+#include "split_local_menu.h"
+#include "pads/pad_api.h"
 
 using U32 = unsigned int;
 using U16 = unsigned short;
@@ -163,8 +164,6 @@ struct GuestDisplay {
     Byte** joinedItems;
     U32 waitingCount;
     U32 joinedCount;
-    Token* hostActionLabel;
-    Token* guestStatus;
 };
 
 struct ProfileDisplay {
@@ -182,6 +181,8 @@ struct NativeWriteTimes {
     Time latest;
 };
 
+namespace operation_room { struct State; }
+namespace prompts { struct State; }
 struct MenuStorage {
     U32 status;            // +0
     U32 opens;             // +4
@@ -189,7 +190,7 @@ struct MenuStorage {
     Byte* arenaEnd;        // +12
     U32 profileOpens;      // +16
     U32 joinOpens;         // +20
-    U32 lobbyOpens;        // +24
+    U32 modeOpens;        // +24
     U32 nativeSaveCount;   // +28
     U32 padPolls;          // +32
     U32 connectedMask;     // +36
@@ -202,13 +203,10 @@ struct MenuStorage {
     U32 splitSessionActive;// +64 (1 ONLY when user explicitly chose Split Screen!)
     Byte* profile;
     Byte* join;
-    Byte* lobby;
-    const HandlerSet* continueToLobby;
+    Byte* profileOptions;
+    const HandlerSet* chooseMode;
     Byte* joinContinue;
     GuestDisplay joinGuest;
-    GuestDisplay lobbyGuest;
-    Byte* lobbyContinue;
-    const HandlerSet* chooseOperation;
     Byte* modes;
     Byte* survival;
     Byte* missions;
@@ -227,7 +225,6 @@ struct MenuStorage {
     U32 mirroredProfile;
     NativeWriteTimes mirroredTimes;
     bool returningFromJoin;
-    bool profilePending;
     bool profLoaded;
     bool profileIoFailed;
     U32 backPressedMask;
@@ -243,16 +240,37 @@ struct MenuStorage {
     char lblDeleteBuf[64];
     char lblStatusBuf[80];
     U32 pendingMapInput;   // The split setup screen still owns input during the map load.
-    U32 guestModal; // Configstring index + 1 while J2 owns the shared PC menu.
+    U32 guestModal; // J2's pending popup configstring index + 1.
     U32 guestReplied;
     U32 postedMenu, readMenu;
     U32 guestMenuCommands[128];
+    Byte* guestSelect;
+    Byte* devicePanel;
+    Byte* joinEvent[3];
+    const HandlerSet* hostProfile;
+    const HandlerSet* hostDevice;
+    const HandlerSet* guestProfile;
+    const HandlerSet* closePanel;
+    U32 joinKeys, pendingJoin, guestId, guestChoice;
+    Byte* guestPreview;
+    Byte** registeredItems;
+    U32 registeredCount;
+    Byte* guestDevicePanel;
+    const HandlerSet* guestDevice;
+    Token *guestName, *guestRank, *guestBadge, *guestChoiceLabel;
+    operation_room::State* front;
+    prompts::State* prompts;
+    char guestNameText[32], guestChoiceText[64], rankText[8];
+    Byte* campaignMission;
+    Byte* guestContinue;
+    const HandlerSet *soNext,*soBack,*campaignNext,*campaignBack;
+    const Byte* campaignItems[36];
     const Byte* items[originalCount + itemsPerRow];
-    alignas(4) Byte arena[0x3E800];
+    alignas(4) Byte arena[0xDE800];
 };
 static_assert(__builtin_offsetof(MenuStorage, joinedPad) == 40);
 static_assert(__builtin_offsetof(MenuStorage, splitSessionActive) == 64);
-static_assert(sizeof(MenuStorage) <= 0x40200);
+static_assert(sizeof(MenuStorage) <= SPLIT_MENU_OFFSET);
 
 constexpr char newButtonName[] = "SPECOPS_BUTTON_LIST_SPLIT";
 constexpr char soloButtonName[] = "SPECOPS_BUTTON_LIST_2";
@@ -269,19 +287,15 @@ constexpr char closeSelf[] = "\"close\" \"self\" ; ";
 constexpr char openTextPanel[] =
     "\"play\" \"tabs_slide\" ; \"lerp\" x \"from\" - \"460\" \"to\" 0 \"over\" \"0.05\" ; "
     "\"focusfirst\" ; ";
-constexpr char cancelProfile[] =
-    "\"close\" \"self\" ; \"close\" \"main_specops\" ; "
-    "\"setGameMode\" \"none\" ; \"setdvar\" \"requirestats\" 0 ; \"open\" \"main_selection\" ; ";
-constexpr char openLobby[] =
-    "\"play\" \"mouse_click\" ; \"close\" \"mw3_so_join\" ; \"open\" \"mw3_so_lobby\" ; ";
 constexpr char openModes[] =
-    "\"play\" \"mouse_click\" ; \"close\" \"mw3_so_lobby\" ; \"open\" \"mw3_so_modes\" ; ";
+    "\"play\" \"mouse_click\" ; \"close\" \"mw3_so_join\" ; \"open\" \"mw3_so_modes\" ; ";
 constexpr char openSurvival[] =
-    "\"play\" \"mouse_click\" ; \"close\" \"mw3_so_modes\" ; \"open\" \"mw3_so_survival\" ; ";
+    "\"play\" \"mouse_click\" ; \"close\" \"self\" ; \"close\" \"mw3_so_modes\" ; "
+    "\"setdvar\" \"ui_is_so_dlc\" 0 ; \"open\" \"mw3_so_survival\" ; ";
 constexpr char openMissions[] =
-    "\"play\" \"mouse_click\" ; \"close\" \"mw3_so_modes\" ; \"open\" \"mw3_so_missions\" ; ";
+    "\"play\" \"mouse_click\" ; \"close\" \"self\" ; \"close\" \"mw3_so_modes\" ; "
+    "\"setdvar\" \"ui_is_so_dlc\" 0 ; \"open\" \"mw3_so_missions\" ; ";
 constexpr char returnToJoin[] = "\"close\" \"self\" ; \"open\" \"mw3_so_join\" ; ";
-constexpr char returnToLobby[] = "\"close\" \"self\" ; \"open\" \"mw3_so_lobby\" ; ";
 constexpr char returnToModes[] = "\"close\" \"self\" ; \"open\" \"mw3_so_modes\" ; ";
 constexpr char returnToSurvival[] = "\"close\" \"self\" ; \"open\" \"mw3_so_survival\" ; ";
 constexpr char returnToMissions[] = "\"close\" \"self\" ; \"open\" \"mw3_so_missions\" ; ";
@@ -298,22 +312,8 @@ constexpr char actNewScript[] = "\"play\" \"mouse_click\" ; \"open\" \"mw3_so_pr
 constexpr char actDelScript[] = "\"play\" \"mouse_click\" ; \"open\" \"mw3_so_prof_del\" ; ";
 constexpr char actSoloSentinel[] = "\"setdvar\" \"solo_play\" 1 ; \"open\" \"mw3_so_mode_solo\" ; ";
 
-constexpr const char* profileBtnNames[5] = {
-    "mw3_so_prof_btn_0", "mw3_so_prof_btn_1", "mw3_so_prof_btn_2",
-    "mw3_so_prof_btn_3", "mw3_so_prof_btn_4"
-};
-
 constexpr U32 keyboardSeat = 5;
 constexpr char returnFromJoin[] = "\"close\" \"self\" ; \"open\" \"main_specops\" ; ";
-constexpr char waitingPad[] = "CONECTA MANDO (XBOX/PS) O PULSA TAB";
-constexpr char pressToJoin[] = "PULSA A/X/START (MANDO) O TAB (TECLADO)";
-constexpr char keyboardCardLabel[] = "TECLADO / SESION LOCAL";
-constexpr char joinedCardLabels[8][30] = {
-    "MANDO XBOX 1 / LOCAL", "MANDO XBOX 2 / LOCAL",
-    "MANDO XBOX 3 / LOCAL", "MANDO XBOX 4 / LOCAL",
-    "MANDO PS/USB 1 / LOCAL", "MANDO PS/USB 2 / LOCAL",
-    "MANDO PS/USB 3 / LOCAL", "MANDO PS/USB 4 / LOCAL",
-};
 
 template<class T> T& field(Byte* address, U32 offset) { return *reinterpret_cast<T*>(address + offset); }
 template<class T> const T& field(const Byte* address, U32 offset) { return *reinterpret_cast<const T*>(address + offset); }
@@ -719,9 +719,9 @@ void applySelectedProfile(MenuStorage& storage,const Byte* context) {
     storage.deleteConfirmArmed=0;
     refreshProfileLabels(storage);
 
-    // Close profile manager so user enters main_specops immediately with chosen profile live in memory!
+    // The profile picker only exists over the local sign-in panel.
     using NamedMenu = void (*)(const Byte*, const char*);
-    reinterpret_cast<NamedMenu>(0x5262A0)(context, "mw3_so_profile");
+    reinterpret_cast<NamedMenu>(0x5262A0)(context, "mw3_so_host");
 }
 
 void cycleNextProfile(MenuStorage& storage) {
@@ -816,8 +816,8 @@ T* reserve(MenuStorage& storage, U32 size = sizeof(T)) {
     return result;
 }
 
-Statement* copyStatement(MenuStorage& storage, const Statement* source) {
-    if (!source || !source->tokens || !source->count || source->count > 64) return nullptr;
+Statement* copyStatement(MenuStorage& storage, const Statement* source,U32 limit=64) {
+    if (!source || !source->tokens || !source->count || source->count > limit) return nullptr;
     auto* clone = reserve<Statement>(storage, statementSize);
     auto* tokens = reserve<Token>(storage, source->count * sizeof(Token));
     if (!clone || !tokens) return nullptr;
@@ -858,7 +858,8 @@ bool moveDown(MenuStorage& storage, Byte* item, U32 oldRow) {
     return true;
 }
 
-bool updateFocus(MenuStorage& storage, Byte* item, U32 oldRow, bool splitButton = false) {
+bool updateFocus(MenuStorage& storage, Byte* item, U32 oldRow, bool splitButton = false,
+                 const char* from=soloButtonName,const char* to=newButtonName) {
     const auto* original = field<const HandlerSet*>(item, itemFocus);
     if (!original || !original->handlers || original->count > 32) return false;
     auto* copy = reserve<HandlerSet>(storage);
@@ -882,10 +883,10 @@ bool updateFocus(MenuStorage& storage, Byte* item, U32 oldRow, bool splitButton 
             token.data = oldRow + 1;
             hasRow = true;
         } else {
-            if (token.type != 2 || !textEquals(reinterpret_cast<const char*>(token.data), soloButtonName)) {
+            if (token.type != 2 || !textEquals(reinterpret_cast<const char*>(token.data), from)) {
                 return false;
             }
-            token.data = reinterpret_cast<U32>(newButtonName);
+            token.data = reinterpret_cast<U32>(to);
             hasSelection = true;
         }
         auto* replacement = reserve<LocalAssignment>(storage);
@@ -1013,51 +1014,6 @@ Byte* createSentinelMenu(MenuStorage& storage, const Byte* source, const char* n
     return menu;
 }
 
-Byte* cloneModePanel(MenuStorage& storage, const Byte* source,
-                     const HandlerSet* firstAction, const HandlerSet* secondAction,
-                     const HandlerSet* escape, const Byte* const* rootItems) {
-    if (!source || field<U32>(source, menuItemCount) != 24) return nullptr;
-    const auto* sourceData = field<const Byte*>(source, 0);
-    const auto* sourceItems = field<const Byte* const*>(source, menuItems);
-    if (!sourceData || !sourceItems || !sourceItems[5] || !sourceItems[7]) return nullptr;
-    const char* firstName = field<const char*>(sourceItems[5], 0);
-    const char* secondName = field<const char*>(sourceItems[7], 0);
-    if ((!textEquals(firstName, "Survival") && !textEquals(firstName, "Supervivencia")) ||
-            (!textEquals(secondName, "Mision") && !textEquals(secondName, "Mission"))) return nullptr;
-    auto* menu = reserve<Byte>(storage, menuSize);
-    auto* data = reserve<Byte>(storage, menuDataSize);
-    auto** items = reserve<Byte*>(storage, 28 * sizeof(Byte*));
-    if (!menu || !data || !items || !firstAction || !secondAction || !escape) return nullptr;
-    copyBytes(menu, source, menuSize);
-    copyBytes(data, sourceData, menuDataSize);
-    field<const char*>(menu, 4) = "mw3_so_modes";
-    field<Byte*>(menu, 0) = data;
-    field<Byte**>(menu, menuItems) = items;
-    field<U32>(data, 0) = 1;
-    field<const HandlerSet*>(data, menuOnEscape) = escape;
-    U32 count = 0;
-    for (U32 i = 0; i < 4; ++i) {
-        auto* background = reserve<Byte>(storage, itemSize);
-        if (!background) return nullptr;
-        copyBytes(background, rootItems[i], itemSize);
-        field<Byte*>(background, itemParent) = menu;
-        items[count++] = background;
-    }
-    for (U32 i = 0; i < 24; ++i) {
-        if (i == 9 || i == 10 || i == 19 || i == 22) continue;
-        if (!sourceItems[i]) return nullptr;
-        auto* item = reserve<Byte>(storage, itemSize);
-        if (!item) return nullptr;
-        copyBytes(item, sourceItems[i], itemSize);
-        field<Byte*>(item, itemParent) = menu;
-        if (i == 5) field<const HandlerSet*>(item, itemAction) = firstAction;
-        if (i == 7) field<const HandlerSet*>(item, itemAction) = secondAction;
-        items[count++] = item;
-    }
-    field<U32>(menu, menuItemCount) = count;
-    return menu;
-}
-
 Byte* cloneTextPanel(MenuStorage& storage, const Byte* source, const char* name,
                      const char* heading, const char* first, const char* second,
                      const HandlerSet* firstAction, const HandlerSet* secondAction,
@@ -1111,134 +1067,36 @@ Byte* cloneTextPanel(MenuStorage& storage, const Byte* source, const char* name,
     return menu;
 }
 
-// Build full interactive 5-button Special Ops Profile Manager (Use / Switch / Create / Delete / Back)
-Byte* buildProfileManager(MenuStorage& storage, const Byte* textSource,
-                          const Byte* const* rootItems, const HandlerSet* cancelAction) {
-    const auto* actUse = appendScript(storage, actUseScript);
-    const auto* actNext = appendScript(storage, actNextScript);
-    const auto* actNew = appendScript(storage, actNewScript);
-    const auto* actDel = appendScript(storage, actDelScript);
-    if (!actUse || !actNext || !actNew || !actDel || !cancelAction) return nullptr;
-
-    auto* menu = cloneTextPanel(storage, textSource, "mw3_so_profile", "GESTOR DE PERFILES - SPECIAL OPS",
-                                "USAR PERFIL", "CAMBIAR PERFIL", actUse, actNext, cancelAction);
-    if (!menu) return nullptr;
-    auto* data = field<Byte*>(menu, 0);
-    auto** items = field<Byte**>(menu, menuItems);
-    for (U32 i = 0; i < 4; ++i) {
-        copyBytes(items[i], rootItems[i], itemSize);
-        field<Byte*>(items[i], itemParent) = menu;
+// X opens an optional picker over the current registration. No full-screen
+// profile manager or mandatory profile confirmation on entry to Special Ops.
+Byte* buildHostPicker(MenuStorage& s,const Byte* source) {
+    const auto* use=appendScript(s,actUseScript);
+    const auto* next=appendScript(s,actNextScript);
+    const auto* options=appendScript(s,"\"open\" \"mw3_so_options\" ; ");
+    const auto* create=appendScript(s,actNewScript);
+    const auto* erase=appendScript(s,actDelScript);
+    if (!use || !next || !options || !create || !erase) return nullptr;
+    auto* host=cloneTextPanel(s,source,"mw3_so_host","CAMBIAR PERFIL","Usar","Cambiar",use,next,s.closePanel);
+    s.profileOptions=cloneTextPanel(s,source,"mw3_so_options","PERFILES LOCALES",
+        "Crear nuevo perfil","Eliminar perfil",create,erase,s.closePanel);
+    if (!host || !s.profileOptions) return nullptr;
+    auto** items=field<Byte**>(host,menuItems);
+    auto** edit=field<Byte**>(s.profileOptions,menuItems);
+    const auto* original=field<const Byte* const*>(source,menuItems);
+    for (U32 i=14;i<16;++i) {
+        if (!original[i]) return nullptr;
+        items[i]=reserve<Byte>(s,itemSize);
+        if (!items[i]) return nullptr;
+        copyBytes(items[i],original[i],itemSize);
+        field<Byte*>(items[i],itemParent)=host;
     }
-    field<U32>(data, 0) = 1;
-    field<Rect>(menu, 8) = {0, 0, 640, 480, 0, 0};
-    field<U32>(menu, 0x48) &= ~0x07000000u;
-    for (U32 offset = 0x4C; offset <= 0x58; offset += 4) {
-        field<const Statement*>(data, offset) = nullptr;
-    }
-
-    auto* heading = items[textPanelHeading];
-    auto* btnTpl = items[textPanelFirstButton];
-    auto* lblTpl = items[textPanelFirstLabel];
-    placeItem(heading, {-260, -155, 520, 28, 2, 2});
-    field<U32>(heading, itemTextAlignment) = 9;
-
-    // Status line showing selected profile & safe-save indicator
-    auto* statusItem = signInLabel(storage, menu, lblTpl, {-250, -118, 500, 22, 2, 2}, "ACTIVO: PERFIL 1", 0.31f);
-    if (!statusItem) return nullptr;
-    field<U32>(statusItem, itemTextAlignment) = 9;
-    items[4] = statusItem;
-
-    // Ensure every profile button has its own unique name and updated itemFocus row/selection
-    auto configureProfileBtn = [&](Byte* btn, U32 rowIdx) {
-        const char* btnName = profileBtnNames[rowIdx];
-        field<const char*>(btn, 0) = btnName;
-        const auto* origFocus = field<const HandlerSet*>(btn, itemFocus);
-        if (!origFocus || !origFocus->handlers || !origFocus->count || origFocus->count > 32) return;
-        auto* copy = reserve<HandlerSet>(storage);
-        auto** ptrs = reserve<const Handler*>(storage, origFocus->count * sizeof(Handler*));
-        if (!copy || !ptrs) return;
-        for (U32 i = 0; i < origFocus->count; ++i) {
-            const Handler* h = origFocus->handlers[i];
-            ptrs[i] = h;
-            if (!h || (h->type != 4 && h->type != 6)) continue;
-            const auto* assign = static_cast<const LocalAssignment*>(h->data);
-            if (!assign || !assign->value || assign->value->count != 1) continue;
-            const bool isRow = (h->type == 4 && textEquals(assign->name, currentRow));
-            const bool isSel = (h->type == 6 && textEquals(assign->name, selection));
-            if (!isRow && !isSel) continue;
-            auto* val = copyStatement(storage, assign->value);
-            if (!val) continue;
-            auto& tok = *const_cast<Token*>(val->tokens);
-            if (isRow && tok.kind == 1 && tok.type == 0) tok.data = rowIdx;
-            else if (isSel && tok.kind == 1 && tok.type == 2) tok.data = reinterpret_cast<U32>(btnName);
-            else continue;
-            auto* repAssign = reserve<LocalAssignment>(storage);
-            auto* repEntry = reserve<Handler>(storage);
-            if (!repAssign || !repEntry) continue;
-            *repAssign = {assign->name, val};
-            *repEntry = {repAssign, h->type};
-            ptrs[i] = repEntry;
-        }
-        *copy = {origFocus->count, ptrs};
-        field<const HandlerSet*>(btn, itemFocus) = copy;
-    };
-
-    // 5 clean centered buttons: Use, Switch, Create, Delete, Back
-    constexpr float bx = -160.0f, bw = 320.0f, bh = 26.0f;
-    // Row 0: Use selected profile (items[10]/[11])
-    placeItem(items[textPanelFirstButton], {bx, -75.0f, bw, bh, 2, 2});
-    placeItem(items[textPanelFirstLabel], {bx, -75.0f, bw, bh, 2, 2});
-    configureProfileBtn(items[textPanelFirstButton], 0u);
-    field<U32>(items[textPanelFirstLabel], itemTextAlignment) = 9;
-    field<float>(items[textPanelFirstLabel], 0xD4) = 0.32f;
-
-    // Row 1: Switch profile (items[12]/[13])
-    placeItem(items[textPanelSecondButton], {bx, -41.0f, bw, bh, 2, 2});
-    placeItem(items[13], {bx, -41.0f, bw, bh, 2, 2});
-    configureProfileBtn(items[textPanelSecondButton], 1u);
-    field<U32>(items[13], itemTextAlignment) = 9;
-    field<float>(items[13], 0xD4) = 0.31f;
-
-    auto addRow = [&](U32& cnt, U32 rowIdx, float y, const char* text, const HandlerSet* act, Token*& outTok) -> bool {
-        auto* btn = placeVisual(storage, menu, btnTpl, {bx, y, bw, bh, 2, 2});
-        auto* lbl = placeVisual(storage, menu, lblTpl, {bx, y, bw, bh, 2, 2});
-        if (!btn || !lbl) return false;
-        configureProfileBtn(btn, rowIdx);
-        field<const HandlerSet*>(btn, itemAction) = act;
-        field<U32>(lbl, itemTextAlignment) = 9;
-        field<float>(lbl, 0xD4) = 0.31f;
-        outTok = setLabel(storage, lbl, text);
-        if (!outTok) return false;
-        items[cnt++] = btn;
-        items[cnt++] = lbl;
-        return true;
-    };
-
-    // Hide unused decorative indices 5..8 cleanly by placing them off-rect
-    for (U32 k = 5; k <= 8; ++k) placeItem(items[k], {0, 0, 0, 0, 0, 0});
-
-    U32 count = 14;
-    Token* createTok = nullptr;
-    Token* deleteTok = nullptr;
-    Token* backTok = nullptr;
-    if (!addRow(count, 2u, -7.0f, "CREAR NUEVO PERFIL", actNew, createTok)) return nullptr;
-    if (!addRow(count, 3u, 27.0f, "ELIMINAR PERFIL SELECCIONADO", actDel, deleteTok)) return nullptr;
-    if (!addRow(count, 4u, 69.0f, "VOLVER AL MENU PRINCIPAL", cancelAction, backTok)) return nullptr;
-
-    auto* hint = signInLabel(storage, menu, lblTpl, {-250, 114.0f, 500, 20, 2, 2},
-                             "CADA PERFIL CONSERVA SU PROGRESO E HISTORIAL DE FORMA AISLADA", 0.25f);
-    if (!hint) return nullptr;
-    field<U32>(hint, itemTextAlignment) = 9;
-    items[count++] = hint;
-    field<U32>(menu, menuItemCount) = count;
-
-    storage.profDisp.statusLabel = const_cast<Token*>(field<const Statement*>(statusItem, itemTextExpression)->tokens) + 1;
-    storage.profDisp.useLabel = const_cast<Token*>(field<const Statement*>(items[textPanelFirstLabel], itemTextExpression)->tokens) + 1;
-    storage.profDisp.switchLabel = const_cast<Token*>(field<const Statement*>(items[13], itemTextExpression)->tokens) + 1;
-    storage.profDisp.createLabel = createTok;
-    storage.profDisp.deleteLabel = deleteTok;
-    refreshProfileLabels(storage);
-    return menu;
+    field<const HandlerSet*>(items[14],itemAction)=options;
+    if (!setLabel(s,items[15],"Opciones de perfil")) return nullptr;
+    field<U32>(host,menuItemCount)=16;
+    auto token=[](Byte* item) { return const_cast<Token*>(field<const Statement*>(item,itemTextExpression)->tokens)+1; };
+    s.profDisp={token(items[9]),token(items[11]),token(items[13]),token(edit[11]),token(edit[13])};
+    refreshProfileLabels(s);
+    return host;
 }
 
 struct CardPart {
@@ -1265,28 +1123,40 @@ bool appendProfileCard(MenuStorage& storage, Byte* menu, Byte** items, U32& coun
     for (const auto& part : cardParts) {
         const auto* source = barracks[part.barracksItem];
         if (!source) return false;
-        if (guest && (part.barracksItem == 110 || part.barracksItem >= 117)) continue;
+        const bool registration = textEquals(field<const char*>(menu,4),"mw3_so_join");
         Rect rect = field<Rect>(source, 4);
         rect.x = left + part.x;
         rect.y = top + part.y;
+        if (registration) {
+            if (part.barracksItem<=104) rect.width+=40;
+            if (part.barracksItem>=117) { rect.x+=46; rect.y-=16; }
+        }
         rect.horizontal = 2;
         rect.vertical = 2;
         auto* item = placeVisual(storage, menu, source, rect);
         if (!item) return false;
 
         if (guest && part.expressionOffset) {
-            if (part.barracksItem == 111) {
-                field<const Statement*>(item, itemTextExpression) =
-                    field<const Statement*>(labelTemplate, itemTextExpression);
-                if (!setLabel(storage, item, "JUGADOR 2 LOCAL")) return false;
+            if (part.expressionOffset==itemTextExpression) {
+                field<const Statement*>(item,itemTextExpression)=field<const Statement*>(labelTemplate,itemTextExpression);
+                const char* value=part.barracksItem==110 ? "Recluta patoso" :
+                    part.barracksItem==111 ? storage.guestNameText : storage.rankText;
+                auto* token=setLabel(storage,item,value);
+                if (!token) return false;
+                if (part.barracksItem==111) {
+                    field<float>(item,0x54)=0.80f;
+                    field<float>(item,0x58)=0.34f;
+                    storage.guestName=token;
+                }
+                if (part.barracksItem==118) storage.guestRank=token;
             } else {
-                constexpr U32 literalMaterialItem = 74;
-                const bool emblem = part.barracksItem == 105;
-                field<const Byte*>(item, itemMaterial) = nullptr;
-                field<const Statement*>(item, itemMaterialExpression) =
-                    field<const Statement*>(rootItems[literalMaterialItem], itemMaterialExpression);
-                if (!setLabel(storage, item, emblem ? "cardicon_default" : "iw5_cardtitle_camo_classic",
-                              itemMaterialExpression)) return false;
+                field<const Byte*>(item,itemMaterial)=nullptr;
+                field<const Statement*>(item,itemMaterialExpression)=field<const Statement*>(rootItems[74],itemMaterialExpression);
+                const char* material=part.barracksItem==105 ? "cardicon_default" :
+                    part.barracksItem==117 ? "rank_so_pvt1" : "iw5_cardtitle_camo_classic";
+                auto* token=setLabel(storage,item,material,itemMaterialExpression);
+                if (!token) return false;
+                if (part.barracksItem==117 && registration) storage.guestBadge=token;
             }
         } else if (part.expressionOffset) {
             const auto* localItem = rootItems[part.localProfileItem];
@@ -1306,8 +1176,17 @@ bool appendProfileCard(MenuStorage& storage, Byte* menu, Byte** items, U32& coun
     return true;
 }
 
+bool twoLocalClients();
+#include "split_pad_icons.hpp"
+#include "split_menu_prompts.hpp"
+#include "split_signin.hpp"
+#include "split_operation_room.hpp"
+#include "split_mode_select.hpp"
+#include "split_menu_pulse.hpp"
+#include "split_campaign_menu.hpp"
+
 GuestDisplay arrangeSignIn(MenuStorage& storage, Byte* menu, const Byte* const* rootItems,
-                           const Byte* barracks, bool savedProfile, bool lobby) {
+                           const Byte* barracks) {
     if (!barracks || field<U32>(barracks, menuItemCount) != 139) return {};
     const auto* cardItems = field<const Byte* const*>(barracks, menuItems);
     if (!cardItems || !cardItems[18] || !cardItems[104]) return {};
@@ -1324,97 +1203,16 @@ GuestDisplay arrangeSignIn(MenuStorage& storage, Byte* menu, const Byte* const* 
         field<const Statement*>(data, offset) = nullptr;
     }
 
-    auto* heading = items[textPanelHeading];
-    auto* hostAction = items[textPanelFirstLabel];
-    placeItem(heading, {-250, -184, 500, 27, 2, 2});
-    field<U32>(heading, itemTextAlignment) = 9;
-    if (!setLabel(storage, heading, lobby ? "SALA DE PANTALLA DIVIDIDA" : "REGISTRO DE PANTALLA DIVIDIDA")) return {};
-
-    constexpr float cardLeft = -120.0f;
-    constexpr float firstCardTop = -113.0f;
-    constexpr float secondCardTop = 43.0f;
-    constexpr U32 itemCapacity = 36;
-    auto** waiting = reserve<Byte*>(storage, itemCapacity * sizeof(Byte*));
-    auto** joined = reserve<Byte*>(storage, itemCapacity * sizeof(Byte*));
-    if (!waiting || !joined) return {};
-    for (U32 i = 0; i < 14; ++i) waiting[i] = items[i];
-    items = waiting;
-    items[4] = signInLabel(storage, menu, hostAction, {cardLeft, -135, 240, 17, 2, 2}, "JUGADOR 1", 0.29f);
-    items[5] = signInLabel(storage, menu, hostAction, {cardLeft, -69, 240, 17, 2, 2},
-                           savedProfile ? "PERFIL ACTIVO / TECLADO O MANDO" : "PERFIL PC / TECLADO O MANDO", 0.27f);
-    items[6] = signInRule(storage, menu, cardItems[18], {-218, 0, 218, 0.55f, 2, 2}, 0.48f);
-    items[7] = signInLabel(storage, menu, hostAction, {cardLeft, 91, 240, 18, 2, 2},
-                           lobby ? "MANDO DESCONECTADO" : waitingPad, 0.27f);
-    items[8] = signInRule(storage, menu, cardItems[18], {218, 0, -218, 0.55f, 2, 2}, 0.48f);
-    if (!items[4] || !items[5] || !items[6] || !items[7] || !items[8]) return {};
-    field<U32>(items[4], itemTextAlignment) = 9;
-    field<U32>(items[5], itemTextAlignment) = 9;
-    field<U32>(items[7], itemTextAlignment) = 9;
-
-    placeItem(items[textPanelFirstButton], {cardLeft, -48, 240, 19, 2, 2});
-    placeItem(hostAction, {cardLeft, -48, 240, 19, 2, 2});
-    placeItem(items[textPanelSecondButton], {cardLeft, -27, 240, 18, 2, 2});
-    placeItem(items[13], {cardLeft, -27, 240, 18, 2, 2});
-    field<U32>(hostAction, itemTextAlignment) = 9;
-    field<U32>(items[13], itemTextAlignment) = 9;
-    field<float>(hostAction, 0xD4) = 0.31f;
-    field<float>(items[13], 0xD4) = 0.29f;
-
-    auto* titleLeft = signInRule(storage, menu, cardItems[18], {-156, -152, 156, 0.55f, 2, 2}, 0.46f);
-    auto* titleRight = signInRule(storage, menu, cardItems[18], {156, -152, -156, 0.55f, 2, 2}, 0.46f);
-    auto* guestHeading = signInLabel(storage, menu, hostAction, {cardLeft, 21, 240, 17, 2, 2}, "JUGADOR 2", 0.29f);
-    auto* guestHint = lobby ? nullptr : signInLabel(storage, menu, hostAction, {cardLeft, 113, 240, 17, 2, 2},
-                                                    "A/X/START O TAB: CONTINUAR  /  B/O O RETROCESO: SALIR", 0.26f);
-    auto* emptySeat = signInLabel(storage, menu, hostAction, {cardLeft, 62, 240, 22, 2, 2},
-                                  lobby ? "JUGADOR 2 AUSENTE" : "UNIRSE A LA PARTIDA", 0.31f);
-    if (!titleLeft || !titleRight || !guestHeading || (!lobby && !guestHint) || !emptySeat) return {};
-    U32 commonCount = 14;
-    items[commonCount++] = titleLeft;
-    items[commonCount++] = titleRight;
-    items[commonCount++] = guestHeading;
-    if (!appendProfileCard(storage, menu, items, commonCount, cardItems, rootItems, cardLeft, firstCardTop, false, hostAction)) {
-        return {};
-    }
-
-    for (U32 i = 0; i < commonCount; ++i) joined[i] = waiting[i];
-    U32 joinedCount = commonCount;
-    if (guestHint) joined[joinedCount++] = guestHint;
-    if (!appendProfileCard(storage, menu, joined, joinedCount, cardItems, rootItems, cardLeft, secondCardTop, true, hostAction)) {
-        return {};
-    }
-    const U32 waitingCount = commonCount + 1;
-    waiting[commonCount] = emptySeat;
-    field<Byte**>(menu, menuItems) = waiting;
-    field<U32>(menu, menuItemCount) = waitingCount;
-    return {menu, waiting, joined, waitingCount, joinedCount,
-            const_cast<Token*>(field<const Statement*>(hostAction, itemTextExpression)->tokens) + 1,
-            const_cast<Token*>(field<const Statement*>(items[7], itemTextExpression)->tokens) + 1};
+    return buildRegistration(storage,menu,rootItems,cardItems);
 }
 
-void updateGuestDisplay(const GuestDisplay& display, bool joined, const char* hostLabel, const char* guestLabel) {
-    display.hostActionLabel->data = reinterpret_cast<U32>(hostLabel);
-    display.guestStatus->data = reinterpret_cast<U32>(guestLabel);
-    field<Byte**>(display.menu, menuItems) = joined ? display.joinedItems : display.waitingItems;
-    field<U32>(display.menu, menuItemCount) = joined ? display.joinedCount : display.waitingCount;
-}
-
-void refreshGuestDisplay(MenuStorage& storage) {
-    const bool guestPresent = storage.joinedPad != 0;
-    const char* joinedLabel = nullptr;
-    if (storage.joinedPad == keyboardSeat) joinedLabel = keyboardCardLabel;
-    else if (storage.joinedPad >= 1 && storage.joinedPad <= 4) joinedLabel = joinedCardLabels[storage.joinedPad - 1];
-    else if (storage.joinedPad >= 6 && storage.joinedPad <= 9) joinedLabel = joinedCardLabels[4 + (storage.joinedPad - 6)];
-
-    updateGuestDisplay(storage.joinGuest, guestPresent,
-                       guestPresent ? "CONTINUAR" : "ESPERANDO AL SEGUNDO JUGADOR",
-                       guestPresent ? joinedLabel : storage.connectedMask ? pressToJoin : waitingPad);
-    updateGuestDisplay(storage.lobbyGuest, guestPresent,
-                       guestPresent ? "ELEGIR OPERACION" : "ESPERANDO AL MANDO DE J2",
-                       guestPresent ? joinedLabel : "MANDO DESCONECTADO");
-    field<const HandlerSet*>(storage.joinContinue, itemAction) =
-        guestPresent ? storage.continueToLobby : nullptr;
-    field<const HandlerSet*>(storage.lobbyContinue, itemAction) =
-        guestPresent ? storage.chooseOperation : nullptr;
+void refreshGuestDisplay(MenuStorage& s) {
+    const auto& d=s.joinGuest;
+    const bool joined=s.joinedPad!=0;
+    const bool saved=joined && s.guestId;
+    field<Byte**>(d.menu,menuItems)=saved ? s.registeredItems : joined ? d.joinedItems : d.waitingItems;
+    field<U32>(d.menu,menuItemCount)=saved ? s.registeredCount : joined ? d.joinedCount : d.waitingCount;
+    field<const HandlerSet*>(s.joinContinue,itemAction)=joined ? s.chooseMode : nullptr;
 }
 
 struct ConditionalEvent {
@@ -1445,7 +1243,7 @@ const char* findLevel(const HandlerSet* action, U32 depth = 0) {
     return nullptr;
 }
 
-const HandlerSet* selectOperation(MenuStorage& storage, const char* name, bool survival) {
+const HandlerSet* selectOperation(MenuStorage& storage, const char* name, bool survival, bool chaos) {
     char level[64];
     U32 length = 0;
     while (length < sizeof(level) - 1) {
@@ -1455,24 +1253,26 @@ const HandlerSet* selectOperation(MenuStorage& storage, const char* name, bool s
     }
     if (length < 4 || name[length] != '"' || !startsWith(level, "so_")) return nullptr;
     level[length] = 0;
-    auto* script = reserve<char>(storage, 384);
+    auto* script = reserve<char>(storage, 512);
     if (!script) return nullptr;
     char* end = appendText(script, "\"play\" \"mouse_click\" ; \"setdvar\" \"solo_play\" 0 ; "
                                   "\"setdvar\" \"specialops\" 1 ; \"setdvar\" \"ui_online_coop\" 0 ; ");
+    end = appendText(end, chaos ? "\"setdvar\" \"survival_chaos\" 1 ; " : "\"setdvar\" \"survival_chaos\" 0 ; ");
     end = appendText(end, survival ? "\"setdvar\" \"so_survival\" 1 ; " : "\"setdvar\" \"so_survival\" 0 ; ");
     end = appendText(end, "\"setdvar\" \"ui_load_so_level\" \"");
     end = appendText(end, level);
     end = appendText(end, "\" ; \"setdvar\" \"coop_mapName\" \"");
     end = appendText(end, level);
-    end = appendText(end, survival
+    end = appendText(end, chaos ? "\" ; \"close\" \"mw3_so_chaos\" ; \"open\" \"mw3_so_survival_setup\" ; " : survival
         ? "\" ; \"close\" \"mw3_so_survival\" ; \"open\" \"mw3_so_survival_setup\" ; "
         : "\" ; \"close\" \"mw3_so_missions\" ; \"open\" \"mw3_so_mission_setup\" ; ");
     *end = 0;
     return appendScript(storage, script);
 }
 
-Byte* cloneMapPanel(MenuStorage& storage, const Byte* source, const HandlerSet* escape, bool survival) {
-    const U32 expected = survival ? 131 : 201;
+Byte* cloneMapPanel(MenuStorage& storage, const Byte* source, const HandlerSet* escape, bool survival,
+                    bool dlc=false,bool chaos=false) {
+    const U32 expected=chaos ? 76 : dlc ? (survival ? 59 : 65) : (survival ? 131 : 201);
     if (!source || field<U32>(source, menuItemCount) != expected) return nullptr;
     const auto* sourceData = field<const Byte*>(source, 0);
     const auto* sourceItems = field<const Byte* const*>(source, menuItems);
@@ -1483,7 +1283,9 @@ Byte* cloneMapPanel(MenuStorage& storage, const Byte* source, const HandlerSet* 
     if (!menu || !data || !items) return nullptr;
     copyBytes(menu, source, menuSize);
     copyBytes(data, sourceData, menuDataSize);
-    field<const char*>(menu, 4) = survival ? "mw3_so_survival" : "mw3_so_missions";
+    field<const char*>(menu,4)=chaos ? "mw3_so_chaos" : dlc ?
+        (survival ? "mw3_so_dlc_survival" : "mw3_so_dlc_missions") :
+        (survival ? "mw3_so_survival" : "mw3_so_missions");
     field<Byte*>(menu, 0) = data;
     field<Byte**>(menu, menuItems) = items;
     field<const HandlerSet*>(data, menuOnEscape) = escape;
@@ -1510,7 +1312,11 @@ Byte* cloneMapPanel(MenuStorage& storage, const Byte* source, const HandlerSet* 
         handlers[used++] = handler;
     }
     *localOpen = {used, handlers};
-    field<const HandlerSet*>(data, menuOnOpen) = localOpen;
+    const auto* entry=appendScript(storage,chaos ?
+        "\"setdvar\" \"survival_chaos\" 1 ; \"setdvar\" \"so_survival\" 1 ; " :
+        "\"setdvar\" \"survival_chaos\" 0 ; ",localOpen);
+    if (!entry) return nullptr;
+    field<const HandlerSet*>(data, menuOnOpen) = entry;
 
     U32 mapActions = 0;
     for (U32 i = 0; i < expected; ++i) {
@@ -1519,9 +1325,10 @@ Byte* cloneMapPanel(MenuStorage& storage, const Byte* source, const HandlerSet* 
         if (!row) return nullptr;
         copyBytes(row, sourceItems[i], itemSize);
         field<Byte*>(row, itemParent) = menu;
+        if (dlc && i==34 && !operation_room::dlcList(storage,row,!survival)) return nullptr;
         const auto* original = field<const HandlerSet*>(row, itemAction);
         if (const auto* level = findLevel(original)) {
-            const auto* action = selectOperation(storage, level, survival);
+            const auto* action = selectOperation(storage,level,survival,chaos);
             if (!action) return nullptr;
             field<const HandlerSet*>(row, itemAction) = action;
             ++mapActions;
@@ -1530,7 +1337,7 @@ Byte* cloneMapPanel(MenuStorage& storage, const Byte* source, const HandlerSet* 
         }
         items[i] = row;
     }
-    return mapActions == (survival ? 16u : 48u) ? menu : nullptr;
+    return mapActions==(dlc ? 0u : chaos ? 4u : survival ? 16u : 48u) ? menu : nullptr;
 }
 
 struct NativeSaves {
@@ -1624,55 +1431,76 @@ bool menuHasFocus(const MenuStorage& storage) {
 
 bool preparePanels(MenuStorage& storage, Byte* context, Byte* root) {
     const U32 count = field<U32>(context, menuListCount);
-    if (count > 626) return false;
+    if (count>640-25) return false;
+    storage.front=reserve<operation_room::State>(storage);
+    storage.prompts=reserve<prompts::State>(storage);
+    if (!storage.front || !storage.prompts) return false;
+    *storage.prompts={};
+    auto& ui=*storage.front;
+    ui={};
+    const Byte *packs[2]{},*dlc[2]{},*chaos=nullptr;
     auto** menus = reinterpret_cast<Byte**>(context + menuList);
     const Byte* source = nullptr;
     const Byte* textSource = nullptr;
     const Byte* survivalSource = nullptr;
     const Byte* missionSource = nullptr;
     const Byte* barracks = nullptr;
+    const Byte* nativeRoom = nullptr;
     for (U32 i = 0; i < count; ++i) {
         if (!menus[i]) continue;
         const auto* name = field<const char*>(menus[i], 4);
-        if (textEquals(name, "popup_modechoice_simple")) source = menus[i];
+        if (textEquals(name,"popup_modechoice_simple_dlc")) source=menus[i];
+        if (textEquals(name,"popup_choose_content_survival_simple")) packs[0]=menus[i];
+        if (textEquals(name,"popup_choose_content_mission_simple")) packs[1]=menus[i];
+        if (textEquals(name,"popmenu_specops_survival_dlc")) dlc[0]=menus[i];
+        if (textEquals(name,"popmenu_specops_mission_dlc")) dlc[1]=menus[i];
+        if (textEquals(name,"popmenu_specops_chaos")) chaos=menus[i];
         if (textEquals(name, "popmenu_specialops_difficulty")) textSource = menus[i];
         if (textEquals(name, "popmenu_specops_survival")) survivalSource = menus[i];
         if (textEquals(name, "popmenu_specops_mission")) missionSource = menus[i];
         if (textEquals(name, "specops_barracks")) barracks = menus[i];
+        if (textEquals(name, "coop_lobby")) nativeRoom=menus[i];
     }
     if (!source || !textSource) return false;
 
     const NativeSaves saves = findNativeSaves();
     storage.nativeSaveCount = saves.accounts;
-    const auto* cancel = appendScript(storage, cancelProfile);
     const auto* leaveJoin = appendScript(storage, returnFromJoin);
     const auto* backToJoin = appendScript(storage, returnToJoin);
-    const auto* backToLobby = appendScript(storage, returnToLobby);
     const auto* backToModes = appendScript(storage, returnToModes);
     const auto* backToSurvival = appendScript(storage, returnToSurvival);
     const auto* backToMissions = appendScript(storage, returnToMissions);
-    const auto* lobbyAction = appendScript(storage, openLobby);
     const auto* modeAction = appendScript(storage, openModes);
     const auto* rootItems = field<const Byte* const*>(root, menuItems);
 
-    auto* profile = buildProfileManager(storage, textSource, rootItems, cancel);
+    if (!buildRegistrationActions(storage,textSource)) return false;
+    auto* profile = buildHostPicker(storage,textSource);
     auto* join = cloneTextPanel(storage, textSource, "mw3_so_join", "JUGADORES LOCALES",
                            "CONTINUAR", "VOLVER A OPERACIONES", nullptr, leaveJoin, leaveJoin);
-    auto* lobby = cloneTextPanel(storage, textSource, "mw3_so_lobby", "SALA LOCAL",
-                            "ELEGIR OPERACION", "VOLVER A JUGADORES", modeAction, backToJoin, backToJoin);
-    const GuestDisplay joinGuest = join ? arrangeSignIn(storage, join, rootItems, barracks, saves.activeOnDisk, false) : GuestDisplay{};
-    const GuestDisplay lobbyGuest = lobby ? arrangeSignIn(storage, lobby, rootItems, barracks, saves.activeOnDisk, true) : GuestDisplay{};
-    auto* modes = cloneModePanel(storage, source, appendScript(storage, openSurvival),
-                                 appendScript(storage, openMissions), backToLobby, rootItems);
+    const GuestDisplay joinGuest = join ? arrangeSignIn(storage,join,rootItems,barracks) : GuestDisplay{};
+    if (!joinGuest.menu || !nativeRoom || field<U32>(nativeRoom,menuItemCount)!=189) return false;
+    auto* modes=operation_room::modes(storage,source,nativeRoom,textSource,barracks,rootItems,backToJoin);
+    for (U32 i=0;i<2;++i) {
+        ui.packs[i]=operation_room::pack(storage,packs[i],textSource,barracks,i!=0);
+        ui.dlc[i]=cloneMapPanel(storage,dlc[i],backToModes,i==0,true);
+        if (!ui.packs[i] || !ui.dlc[i]) {storage.status=0x310+i;return false;}
+    }
+    ui.chaos=cloneMapPanel(storage,chaos,backToModes,true,false,true);
+    ui.back[0]=backToSurvival;
+    ui.back[1]=backToMissions;
+    ui.back[2]=appendScript(storage,"\"close\" \"self\" ; \"open\" \"mw3_so_dlc_survival\" ; ");
+    ui.back[3]=appendScript(storage,"\"close\" \"self\" ; \"open\" \"mw3_so_dlc_missions\" ; ");
+    ui.back[4]=appendScript(storage,"\"close\" \"self\" ; \"open\" \"mw3_so_chaos\" ; ");
+    if (!ui.chaos || !ui.back[2] || !ui.back[3] || !ui.back[4]) {storage.status=0x312;return false;}
     auto* survival = cloneMapPanel(storage, survivalSource, backToModes, true);
     auto* missions = cloneMapPanel(storage, missionSource, backToModes, false);
-    const auto* launchAction = appendScript(storage, launchSurvival);
-    auto* survivalSetup = cloneTextPanel(storage, textSource, "mw3_so_survival_setup", "OPERACION SELECCIONADA",
-                                     "INICIAR OPERACION", "VOLVER AL MAPA", launchAction, backToSurvival, backToSurvival);
-    auto* missionSetup = cloneTextPanel(storage, textSource, "mw3_so_mission_setup", "DIFICULTAD LOCAL",
-                                    "DIFICULTAD DE J1", "DIFICULTAD DE J2",
-                                    appendScript(storage, openDifficultyP1),
-                                    appendScript(storage, openDifficultyP2), backToMissions);
+    if (!operation_room::mapControls(storage,survival,false,textSource,nativeRoom,barracks,backToModes) ||
+        !operation_room::mapControls(storage,missions,true,textSource,nativeRoom,barracks,backToModes)) {
+        storage.status=0x313;
+        return false;
+    }
+    auto* survivalSetup=operation_room::build(storage,textSource,nativeRoom,barracks,rootItems,backToSurvival,true);
+    auto* missionSetup=operation_room::build(storage,textSource,nativeRoom,barracks,rootItems,backToMissions,false);
 
     auto* sUse = createSentinelMenu(storage, textSource, "mw3_so_prof_use");
     auto* sNext = createSentinelMenu(storage, textSource, "mw3_so_prof_next");
@@ -1680,33 +1508,25 @@ bool preparePanels(MenuStorage& storage, Byte* context, Byte* root) {
     auto* sDel = createSentinelMenu(storage, textSource, "mw3_so_prof_del");
     auto* sSolo = createSentinelMenu(storage, textSource, "mw3_so_mode_solo");
 
-    if (!profile || !joinGuest.menu || !lobbyGuest.menu || !modes || !survival || !missions || !survivalSetup ||
-            !missionSetup || !lobbyAction || !modeAction || !launchAction || !sUse || !sNext || !sNew || !sDel || !sSolo) {
+    if (!profile || !joinGuest.menu || !modes || !survival || !missions || !survivalSetup ||
+            !missionSetup || !modeAction || !sUse || !sNext || !sNew || !sDel || !sSolo) {
         storage.status = 0x309;
         return false;
     }
-    Byte* setupPanels[] = {survivalSetup, missionSetup};
-    for (auto* setup : setupPanels) {
-        auto* background = field<Byte**>(setup, menuItems)[0];
-        copyBytes(background, rootItems[0], itemSize);
-        field<Byte*>(background, itemParent) = setup;
-    }
-    auto** joinItems = field<Byte**>(join, menuItems);
-    auto** lobbyItems = field<Byte**>(lobby, menuItems);
-    storage.joinGuest = joinGuest;
-    storage.lobbyGuest = lobbyGuest;
-    storage.joinContinue = joinItems[textPanelFirstButton];
-    storage.continueToLobby = lobbyAction;
-    storage.lobbyContinue = lobbyItems[textPanelFirstButton];
-    storage.chooseOperation = modeAction;
-    storage.profile = profile;
-    storage.join = join;
-    storage.lobby = lobby;
+    storage.joinGuest=joinGuest;
+    storage.joinContinue=joinGuest.joinedItems[textPanelFirstButton];
+    storage.chooseMode=modeAction;
+    storage.soNext=modeAction;
+    storage.soBack=leaveJoin;
+    if (!campaign_menu::build(storage,textSource)) { storage.status=0x315; return false; }
+    storage.profile=profile;
+    storage.join=join;
     storage.modes = modes;
     storage.survival = survival;
     storage.missions = missions;
     storage.survivalSetup = survivalSetup;
     storage.missionSetup = missionSetup;
+    if (!menu_pulse::prepare(storage,source)) { storage.status=0x314; return false; }
     storage.actProfUse = sUse;
     storage.actProfNext = sNext;
     storage.actProfNew = sNew;
@@ -1715,7 +1535,7 @@ bool preparePanels(MenuStorage& storage, Byte* context, Byte* root) {
 
     menus[count] = profile;
     menus[count + 1] = join;
-    menus[count + 2] = lobby;
+    menus[count + 2] = storage.profileOptions;
     menus[count + 3] = modes;
     menus[count + 4] = survival;
     menus[count + 5] = missions;
@@ -1726,7 +1546,17 @@ bool preparePanels(MenuStorage& storage, Byte* context, Byte* root) {
     menus[count + 10] = sNew;
     menus[count + 11] = sDel;
     menus[count + 12] = sSolo;
-    field<U32>(context, menuListCount) = count + 13;
+    menus[count + 13] = storage.guestSelect;
+    menus[count + 14] = storage.devicePanel;
+    for (U32 i=0;i<3;++i) menus[count+15+i]=storage.joinEvent[i];
+    menus[count+18]=storage.guestDevicePanel;
+    for (U32 i=0;i<2;++i) {
+        menus[count+19+i]=ui.packs[i];
+        menus[count+21+i]=ui.dlc[i];
+    }
+    menus[count+23]=ui.chaos;
+    menus[count+24]=storage.campaignMission;
+    field<U32>(context,menuListCount)=count+25;
     refreshGuestDisplay(storage);
     return true;
 }
@@ -1752,6 +1582,13 @@ bool twoLocalClients() {
            *reinterpret_cast<const U32*>(P1_KEYCATCHERS_ADDRESS + 0x188 + 8) == 6 &&
            *reinterpret_cast<const U32*>(0x1E02B0C) == 4;
 }
+#include "split_armory.hpp"
+#include "split_pause.hpp"
+#include "split_guest_profile.hpp"
+#include "split_hud_bindings.hpp"
+#include "split_prompt_text.hpp"
+#include "split_pad_controls.hpp"
+#include "split_stock_prompt.hpp"
 void sendMenuReply(U32 seat, const char* reply) {
     reinterpret_cast<void(*)(U32,const char*)>(0x428A70)(seat,reply);
 }
@@ -1759,43 +1596,95 @@ void rejectMenu(U32 seat, U32 index) {
     const char* reply = reinterpret_cast<const char*(*)(const char*,...)>(0x4C1C80)("mr %i bad",index);
     sendMenuReply(seat,reply);
 }
-}
-// SP has one visible UI stack. Bind only its display and key catcher to
-// slot zero. Purchases must go through the requesting client's reliable queue.
-extern "C" U32 split_open_menu(U32 seat, const char* name, U32 cursor, U32 popup) {
-    auto& s = *reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
-    auto open = reinterpret_cast<U32(*)(U32,const char*,U32)>(0x414B50);
-    if (!twoLocalClients() || (!seat && !s.guestModal) ||
-        (!popup && !startsWith(name,"survival_armory_"))) {
-        if (popup) return open(seat,name,cursor);
-        return reinterpret_cast<U32(*)(U32,const char*)>(0x488FB0)(seat,name);
+
+// Publish only visible stores. A real pause menu takes priority over both.
+void syncArmory(const Byte* context,U32 count) {
+    U32 mask=0;
+    if (twoLocalClients() && count<=16) {
+        if (armory::state().active) mask=2;
+        for (U32 n=count;n;--n) {
+            const auto* window=field<const Byte*>(context,menuStack+(n-1)*4);
+            if (!window || !(field<U32>(window,0x4c)&4)) continue;
+            if (armory::isShop(field<const char*>(window,4))) { mask|=1; break; }
+            if ((field<U32>(window,0x4c)&2) && armory::mode()!=9) { mask=0; break; }
+        }
     }
-    U32 index = 0;
-    while (index < 32 && !textEquals(name,reinterpret_cast<const char*(*)(U32)>(0x44AD10)(0xE9F+index))) ++index;
-    const U32 count = *reinterpret_cast<const U32*>(contextAddress+menuStackCount);
-    if (!seat || index == 32 || (count && !s.guestModal && reinterpret_cast<void*(*)(U32)>(0x547980)(contextAddress)) ||
-        !reinterpret_cast<void*(*)(U32,const char*)>(0x486990)(contextAddress,name)) {
-        rejectMenu(seat,index);
+    armory::publish(mask);
+}
+}
+
+extern "C" U32 split_draw_menu_for_view(U32 client,U32 mask) {
+    const U32 tag=local_menu::owner(),scope=armory::view();
+    if (tag && scope>=1 && scope<=2 && twoLocalClients()) return (tag>>(scope-1))&1;
+    return reinterpret_cast<U32(*)(U32,U32)>(0x416150)(client,mask);
+}
+extern "C" void split_paint_armory(U32 client) {
+    const bool guest=armory::view()==2 && (local_menu::owner()&2);
+    if (guest && !armory::valid()) return;
+    armory::Binding bind(guest);
+    auto& pause=local_pause::state();
+    const bool paintingPause=pause.seat && !guest && !local_menu::owner();
+    if (paintingPause) ++pause.painting;
+    // Both native paint sites resolve to this same function (4B6640 is a thunk).
+    reinterpret_cast<void(*)(U32)>(0x478540)(client);
+    if (paintingPause) --pause.painting;
+}
+extern "C" U32 split_open_menu(U32 seat,const char* name,U32 cursor,U32 popup) {
+    auto& s=*reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
+    const auto open=reinterpret_cast<U32(*)(U32,const char*,U32)>(0x414B50);
+    const bool shop=armory::isShop(name),local=twoLocalClients();
+    if (!local || (!popup && !shop) || seat!=1) {
+        const U32 ok=popup ? open(seat,name,cursor) :
+            reinterpret_cast<U32(*)(U32,const char*)>(0x488FB0)(seat,name);
+        if (ok && !seat && local && shop) armory::publish(local_menu::owner()|1);
+        return ok;
+    }
+    U32 index=0;
+    while (index<32 && !textEquals(name,reinterpret_cast<const char*(*)(U32)>(0x44AD10)(0xE9F+index))) ++index;
+    const auto* requested=reinterpret_cast<const Byte*(*)(U32,const char*)>(0x486990)(contextAddress,name);
+    auto& a=armory::state();
+    if (index==32 || !requested || (shop && ((!a.active && s.guestModal) ||
+        (!a.active && armory::mode()==6) || !armory::prepare(requested))) ||
+        (!shop && (a.active || (!s.guestModal && reinterpret_cast<void*(*)(U32)>(0x547980)(contextAddress))))) {
+        rejectMenu(1,index);
         return 1;
     }
-    const U32 old = s.guestModal;
-    s.guestModal = index+1;
-    if (!open(0,name,cursor)) {
-        s.guestModal = old;
-        rejectMenu(seat,index);
-    } else s.guestReplied = 0;
+    const U32 old=s.guestModal;
+    s.guestModal=index+1;
+    U32 ok;
+    {
+        armory::Binding bind(shop);
+        ok=open(0,name,cursor);
+    }
+    if (!ok) {
+        s.guestModal=old;
+        rejectMenu(1,index);
+    } else {
+        s.guestReplied=0;
+        if (shop) {
+            a.active=index+1;
+            armory::publish(local_menu::owner()|2);
+        }
+    }
     return 1;
 }
 
-extern "C" void split_close_menu(U32 seat, U32 arg, U32 popup) {
-    auto& s = *reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
-    if (twoLocalClients() && (popup || startsWith(reinterpret_cast<const char*>(arg),"survival_armory_"))) {
-        if ((seat == 1) != (s.guestModal != 0)) return;
-        if (seat == 1) {
-            reinterpret_cast<void(*)(U32,U32)>(0x52BF60)(0,1);
-            s.guestModal = 0;
+extern "C" void split_close_menu(U32 seat,U32 arg,U32 popup) {
+    auto& s=*reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
+    if (twoLocalClients() && (popup || armory::isShop(reinterpret_cast<const char*>(arg)))) {
+        if (seat==1) {
+            if (!s.guestModal) return;
+            const bool shop=armory::state().active!=0;
+            if (!shop || armory::valid()) {
+                armory::Binding bind(shop);
+                reinterpret_cast<void(*)(U32,U32)>(0x52BF60)(0,1);
+            }
+            armory::retire();
+            s.guestModal=0;
             return;
         }
+        if (s.guestModal && !armory::state().active) return;
+        armory::publish(local_menu::owner()&2);
     }
     reinterpret_cast<void(*)(U32,U32)>(popup ? 0x52BF60 : 0x4AB920)(seat,arg);
 }
@@ -1813,6 +1702,7 @@ static U32 guestMenuCommand(const char* text) {
     if (*text<'0' || *text>'9') return 0;
     do { index=index*10+(*text++-'0'); if (index>=32) return 0; } while (*text>='0' && *text<='9');
     const char* name=reinterpret_cast<const char*(*)(U32)>(0x44AD10)(0xE9F+index);
+    if (kind==2 && textEquals(name,"surhud_display")) return 5u<<8;
     if ((kind==2 || kind==4) && !startsWith(name,"survival_armory_")) return 0;
     return (kind<<8) | index | ((*text==' ' && text[1]) ? 0u : 0x80u);
 }
@@ -1827,6 +1717,7 @@ extern "C" void split_receive_ui(U32 seat, const U32* packet) {
     // The server can repeat an acknowledged command in a later snapshot.
     const U32 count = fresh < batch ? fresh : batch;
     auto& s=*reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
+    bool guestStatsChanged=false;
     for (U32 i=0;i<count;++i) {
         const auto off=packet[0x140C/4+((packet[1]-count+1+i)&127)];
         if (off>=packet[0]) continue;
@@ -1834,6 +1725,7 @@ extern "C" void split_receive_ui(U32 seat, const U32* packet) {
         U32 length=0;
         while (length<packet[0]-off && text[length]) ++length;
         if (length==packet[0]-off) continue;
+        if (startsWith(text,"N ")) { guestStatsChanged=true; continue; }
         const U32 cmd=guestMenuCommand(text);
         if (!cmd) continue;
         const U32 n=__atomic_load_n(&s.postedMenu,__ATOMIC_RELAXED);
@@ -1841,9 +1733,14 @@ extern "C" void split_receive_ui(U32 seat, const U32* packet) {
         s.guestMenuCommands[n&127]=cmd;
         __atomic_store_n(&s.postedMenu,n+1,__ATOMIC_RELEASE);
     }
+    if (guestStatsChanged) captureGuestProfile();
 }
 
 extern "C" void split_dispatch_ui(U32 seat,const char* text) {
+    // 56BE10 resolves every controller to zero on PC. Guest stat deltas
+    // already belong to server[1] and must never dirty the host account.
+    if (seat==1 && !*reinterpret_cast<const Byte*>(0xA98AAC) &&
+        *reinterpret_cast<const U32*>(0x9310F0)==2 && startsWith(text,"N ")) return;
     if (seat==1 && twoLocalClients() && guestMenuCommand(text)) return;
     reinterpret_cast<void(*)(U32,const char*)>(0x56D4F0)(seat,text);
 }
@@ -1854,6 +1751,7 @@ static void pollGuestMenus(MenuStorage& s) {
     if (twoLocalClients()) {
         for (;read!=end;++read) {
             const U32 cmd=s.guestMenuCommands[read&127], kind=cmd>>8;
+            if (kind==5) { guest_profile::displayEvent(); continue; }
             if (kind==3) { split_close_menu(1,1,1); continue; }
             const char* name=reinterpret_cast<const char*(*)(U32)>(0x44AD10)(0xE9F+(cmd&31));
             if (kind==4) {
@@ -1866,7 +1764,9 @@ static void pollGuestMenus(MenuStorage& s) {
 
 extern "C" void split_menu_response(U32 seat, const char* text) {
     auto& s = *reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
-    if ((seat == 1 || s.guestModal) && twoLocalClients() && startsWith(text,"cmd mr ")) {
+    const auto& shop=armory::state();
+    const bool guest=seat==1 || shop.bound || (s.guestModal && !shop.active);
+    if (guest && twoLocalClients() && startsWith(text,"cmd mr ")) {
         // The native Cbuf strips the command prefix and newline before forwarding.
         char reply[64];
         U32 n = 0;
@@ -1881,14 +1781,128 @@ extern "C" void split_menu_response(U32 seat, const char* text) {
 }
 #endif
 
+namespace {
+bool onStack(const Byte* menu) {
+    const auto* ui=reinterpret_cast<const Byte*>(contextAddress);
+    const auto n=field<U32>(ui,menuStackCount);
+    for (U32 i=0;i<n && i<16;++i)
+        if (field<const Byte*>(ui,menuStack+4*i)==menu) return true;
+    return false;
+}
+void guestLabel(MenuStorage& s) {
+    const char* name=s.guestChoice && s.guestChoice<=s.profDb.count ?
+        s.profDb.entries[s.guestChoice-1].name : "INVITADO 2";
+    appendText(appendText(s.guestChoiceText,"Usar perfil: "),name);
+    s.guestChoiceLabel->data=reinterpret_cast<U32>(s.guestChoiceText);
+}
+void refreshGuestCard(MenuStorage& s) {
+    const char* label="INVITADO 2";
+    U32 id=0;
+    for (U32 i=0;i<s.profDb.count && s.profLoaded;++i) {
+        if (s.profDb.entries[i].id!=s.guestId) continue;
+        id=s.guestId;
+        label=s.profDb.entries[i].name;
+    }
+    s.guestId=id;
+    appendText(s.guestNameText,label);
+    appendText(s.rankText,"1");
+    const char* badge="rank_so_pvt1";
+#ifdef GUEST_INPUT_ADDRESS
+    const U32 xp=guest_profile::previewXp(id,s.guestPreview);
+    // 6158BC loads the native table. 42D694 indexes 8-byte cells.
+    struct Table { const char* name; U32 cols,rows; const char** cells; };
+    const Table* table=nullptr;
+    reinterpret_cast<void(*)(const char*,const Table**)>(0x50BD10)("sp/rankTable.csv",&table);
+    if (table && table->cells && table->cols>=15 && table->cols<128 && table->rows<512) {
+        for (U32 i=0;i<table->rows;++i) {
+            auto row=table->cells+i*table->cols*2;
+            const char* cost=row[4];
+            if (!cost || *cost<'0' || *cost>'9' || !startsWith(row[12],"rank_so_")) continue;
+            U32 threshold=0;
+            while (*cost>='0' && *cost<='9') threshold=10*threshold+*cost++-'0';
+            if (threshold>xp || !row[28] || !row[28][0]) continue;
+            badge=row[12];
+            U32 rank=0;
+            for (auto p=row[28];*p>='0' && *p<='9' && rank<1000;++p) rank=10*rank+*p-'0';
+            if (rank) appendUint(s.rankText,rank);
+        }
+    }
+#else
+    (void)id;
+#endif
+    s.guestBadge->data=reinterpret_cast<U32>(badge);
+    for (auto* token:s.front->ranks) if (token) token->data=s.guestBadge->data;
+}
+}
+
 extern "C" void prepare_specops_menu(void* context, Byte* menu) {
     if (reinterpret_cast<U32>(context) != contextAddress || !menu) return;
+#ifdef GUEST_INPUT_ADDRESS
+    if (textEquals(field<const char*>(menu,4),"pausedmenu")) local_pause::begin();
+#endif
     auto& storage = *reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
 
     // Handle instant sentinel callbacks first
+    const char* mname = field<const char*>(menu, 4);
+#ifdef GUEST_INPUT_ADDRESS
+    if (pad_controls::prepare(static_cast<Byte*>(context),menu,mname)) return;
+#endif
+    if (textEquals(mname,"main_selection") || textEquals(mname,"main_specops") ||
+        textEquals(mname,"main_campaign")) {
+        campaign_menu::route()=0;
+        *reinterpret_cast<U32*>(CAMPAIGN_PLAYING)=0;
+        storage.returningFromJoin=false;
+        storage.splitSessionActive=storage.joinedPad=storage.pendingMapInput=0;
+    }
+    if (textEquals(mname,"main_campaign")) {
+        auto* ctx=static_cast<Byte*>(context);
+        const U32 count=field<U32>(ctx,menuListCount);
+        if (count>640) return;
+        for (U32 i=0;i<count;++i) {
+            auto* root=field<Byte*>(ctx,menuList+4*i);
+            if (!root || !textEquals(field<const char*>(root,4),"main_specops")) continue;
+            // Register the shared screens without running any SO open handlers.
+            if (field<const Byte* const*>(root,menuItems)!=storage.items)
+                prepare_specops_menu(context,root);
+            if (storage.status==4 && campaign_menu::install(storage,menu))
+                campaign_menu::route()=campaign_menu::registration;
+            break;
+        }
+        return;
+    }
     if (storage.status == 4) {
+        if (menu==storage.campaignMission && storage.joinedPad && campaign_menu::route()) {
+            campaign_menu::route()=campaign_menu::mission;
+            storage.pendingMapInput=1;
+            return;
+        }
+        if (menu==storage.joinEvent[0] || menu==storage.joinEvent[1]) {
+            if (onStack(storage.join)) storage.pendingJoin=menu==storage.joinEvent[0] ? 1u : 2u;
+            return;
+        }
+        if (menu==storage.guestSelect || menu==storage.joinEvent[2]) {
+            if (menu==storage.guestSelect) {
+                storage.guestChoice=0;
+                if (storage.profLoaded)
+                    for (U32 i=0;i<storage.profDb.count;++i)
+                        if (storage.profDb.entries[i].id==storage.guestId) storage.guestChoice=i+1;
+            } else if (storage.profLoaded) {
+                storage.guestChoice=(storage.guestChoice+1)%(storage.profDb.count+1);
+            }
+            guestLabel(storage);
+            return;
+        }
         if (menu == storage.actProfUse) {
+            if (onStack(storage.guestSelect)) {
+                storage.guestId=storage.profLoaded && storage.guestChoice &&
+                    storage.guestChoice<=storage.profDb.count ?
+                    storage.profDb.entries[storage.guestChoice-1].id : 0;
+                refreshGuestCard(storage);
+                reinterpret_cast<void(*)(void*,const char*)>(0x5262A0)(context,"mw3_so_guest");
+                return;
+            }
             applySelectedProfile(storage, static_cast<const Byte*>(context));
+            if (onStack(storage.join)) refreshGuestCard(storage);
             return;
         }
         if (menu == storage.actProfNext) { cycleNextProfile(storage); return; }
@@ -1902,6 +1916,10 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
         }
     }
 
+    if (menu == storage.profileOptions) {
+        storage.deleteConfirmArmed=0;
+        refreshProfileLabels(storage);
+    }
     if (menu == storage.profile) {
         ++storage.profileOpens;
         storage.deleteConfirmArmed = 0;
@@ -1910,23 +1928,59 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
         refreshProfileLabels(storage);
     }
     if (menu == storage.join) {
+        storage.pendingJoin=0;
+        storage.joinKeys=~0u;
         ++storage.joinOpens;
-        storage.splitSessionActive = 1; // Entered Split Screen flow explicitly!
+        const bool campaign=campaign_menu::route()!=0;
+        if (campaign) campaign_menu::route()=campaign_menu::registration;
+        campaign_menu::bind(storage,campaign);
+        storage.splitSessionActive = !campaign;
+        storage.pendingMapInput=0;
         if (!storage.returningFromJoin) {
+#ifdef GUEST_INPUT_ADDRESS
+            local_menu::desktop()={};
+            // A physical click or Enter can open the screen before the next
+            // frame samples the cursor. Queued controller keys do not set VKs.
+            const bool pcConfirm=storage.getKeyState &&
+                (storage.getKeyState(1)<0 || storage.getKeyState(13)<0);
+            const auto active=*reinterpret_cast<const U32*>(HOST_PAD_ACTIVE);
+            if (!pcConfirm && active && active==*reinterpret_cast<const U32*>(GUEST_INPUT_STATE_ADDRESS+56))
+                local_menu::desktop().host=active;
+            else if (storage.prompts) {
+                storage.prompts->host=0;
+                *reinterpret_cast<U32*>(HOST_PAD_ACTIVE)=0;
+            }
+#endif
+            storage.guestId=0;
             storage.joinedPad = 0;
             storage.sampledMask = 0;
             storage.keyStateMask = 3u;
             refreshGuestDisplay(storage);
         }
         storage.returningFromJoin = true;
+        refreshGuestDisplay(storage);
     }
-    if (menu == storage.lobby || menu == storage.modes || menu == storage.survival ||
+    if (storage.status==4 && storage.front) {
+        auto& ui=*storage.front;
+        if (menu==storage.survival) ui.origin=0;
+        if (menu==storage.missions) ui.origin=1;
+        if (menu==ui.dlc[0]) ui.origin=2;
+        if (menu==ui.dlc[1]) ui.origin=3;
+        if (menu==ui.chaos) ui.origin=4;
+        if (menu==storage.survivalSetup || menu==storage.missionSetup)
+        {
+            const auto* back=ui.back[ui.origin];
+            field<const HandlerSet*>(field<Byte*>(menu,0),menuOnEscape)=back;
+            field<const HandlerSet*>(ui.room[menu==storage.missionSetup].back,itemAction)=back;
+            storage.joinKeys=~0u;
+        }
+    }
+    if (menu == storage.modes || menu == storage.survival ||
             menu == storage.missions || menu == storage.survivalSetup || menu == storage.missionSetup) {
-        if (menu == storage.lobby) ++storage.lobbyOpens;
+        if (menu == storage.modes) ++storage.modeOpens;
         storage.splitSessionActive = 1;
         storage.pendingMapInput = menu == storage.survivalSetup || menu == storage.missionSetup;
     }
-    const char* mname = field<const char*>(menu, 4);
     if (textEquals(mname, "main_selection") || textEquals(mname, "popmenu_specops_survival") ||
             textEquals(mname, "popmenu_specops_mission") || textEquals(mname, "popup_modechoice_simple")) {
         storage.splitSessionActive = 0;
@@ -1944,7 +1998,6 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
     syncActiveProfileMirror(storage);
     const auto* items = field<const Byte* const*>(menu, menuItems);
     if (items == storage.items) {
-        storage.profilePending = !storage.returningFromJoin;
         storage.returningFromJoin = false;
         return;
     }
@@ -1998,7 +2051,7 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
             field<const HandlerSet*>(part, itemAction) = appendScript(storage, actionScript);
         }
         if ((i == 0 && !field<const HandlerSet*>(part, itemAction)) ||
-                (i == 3 && !setLabel(storage, part, newLabel))) {
+                (i == 3 && (!setLabel(storage, part, newLabel) || !menu_pulse::splitTitle(storage,part)))) {
             storage.status = 0x200 + i;
             return;
         }
@@ -2010,26 +2063,31 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
     field<const Byte* const*>(menu, menuItems) = storage.items;
     field<U32>(menu, menuItemCount) = originalCount + itemsPerRow;
     storage.activeMenu = menu;
-    storage.profilePending = true;
     storage.status = 4;
 }
 
 extern "C" void poll_specops_join() {
     auto& storage = *reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
 #ifdef GUEST_INPUT_ADDRESS
+    checkpointGuestProfile();
+    if (armory::state().active && !armory::valid()) {
+        armory::retire();
+        storage.guestModal=0;
+    }
     pollGuestMenus(storage);
 #endif
     const auto* context = reinterpret_cast<const Byte*>(contextAddress);
     const U32 count = field<U32>(context, menuStackCount);
 
-    bool inSpecOps = false, showingProfile = false, joining = false, inRoom = false;
+    bool joining = false, inRoom = false;
+    const auto* topPanel=count && count<=16 ? field<const Byte*>(context,menuStack+(count-1)*4) : nullptr;
+    const bool baseMap=topPanel && (topPanel==storage.survival || topPanel==storage.missions);
+    const bool operation=topPanel && (topPanel==storage.survivalSetup || topPanel==storage.missionSetup);
     if (count > 0 && count <= 16) {
         for (U32 i = 0; i < count; ++i) {
             const auto* active = field<const Byte*>(context, menuStack + i * sizeof(Byte*));
-            if (active == storage.activeMenu) inSpecOps = true;
-            if (active == storage.profile) showingProfile = true;
-            if (active == storage.join) joining = true;
-            if (active == storage.lobby || active == storage.modes || active == storage.survival ||
+            if (active == storage.join && active==topPanel) joining = true;
+            if (active == storage.modes || active == storage.survival ||
                     active == storage.missions || active == storage.survivalSetup || active == storage.missionSetup) {
                 inRoom = true;
             }
@@ -2037,16 +2095,21 @@ extern "C" void poll_specops_join() {
     }
 
 #ifdef GUEST_INPUT_ADDRESS
-    // Noninteractive HUD overlays can remain on the PC stack after Escape.
-    if (storage.guestModal && (!twoLocalClients() || !count ||
-            !reinterpret_cast<void*(*)(U32)>(0x547980)(contextAddress))) {
+    const bool privateShop=armory::state().active!=0;
+    if (storage.guestModal && (!twoLocalClients() ||
+        (privateShop ? !armory::focused() : (!count ||
+         !reinterpret_cast<void*(*)(U32)>(0x547980)(contextAddress))))) {
         if (twoLocalClients()) {
             if (!storage.guestReplied) rejectMenu(1,storage.guestModal-1);
-            reinterpret_cast<void(*)(U32,U32)>(0x53ADA0)(0,~0x10u);
+            if (!privateShop) reinterpret_cast<void(*)(U32,U32)>(0x53ADA0)(0,~0x10u);
         }
+        armory::retire();
         storage.guestModal=0;
     }
-    if (!storage.splitSessionActive) storage.pendingMapInput = 0;
+    syncArmory(context,count);
+    local_pause::sync(context,count);
+    pad_controls::refresh(topPanel);
+    if (!storage.splitSessionActive && campaign_menu::route()!=campaign_menu::mission) storage.pendingMapInput = 0;
     if (storage.pendingMapInput && count == 0 && storage.joinedPad &&
             *reinterpret_cast<const U32*>(P1_KEYCATCHERS_ADDRESS + 8) == 6 &&
             *reinterpret_cast<const U32*>(P1_KEYCATCHERS_ADDRESS + 0x188 + 8) == 6 &&
@@ -2059,14 +2122,27 @@ extern "C" void poll_specops_join() {
     }
     // Run unified native Xbox & PlayStation P1 controller polling across EVERY UI menu from boot!
     U32 unifiedMask = 0u;
-    const bool anyUiOpen = (count > 0 && count <= 16) ||
+    const bool anyUiOpen = local_menu::owner() || (count > 0 && count <= 16) ||
                            ((*reinterpret_cast<const U32*>(P1_KEYCATCHERS_ADDRESS) & 0x10u) != 0u);
     if (anyUiOpen) {
         using UnifiedInputFn = U32 (__cdecl *)(void*, void*, void*, void*, U32, U32, U32, void*);
         U32 navFlags = 0xA0000000u | 2u; // menu-wide controller mode + uiOpen
         if (joining && !inRoom) navFlags |= 1u;
-        if (storage.splitSessionActive || storage.guestModal) navFlags |= 8u;
-        if (storage.guestModal) navFlags |= 16u;
+        if (joining && storage.status==4 && storage.prompts && local_menu::desktop().host)
+            navFlags|=1024u;
+        if (baseMap || operation) navFlags|=128u;
+        if (inRoom && !joining && !twoLocalClients()) navFlags|=256u;
+        if (topPanel && (textEquals(field<const char*>(topPanel,4),"main_specops") ||
+                         textEquals(field<const char*>(topPanel,4),"main_campaign"))) navFlags|=512u;
+        if (topPanel && stock_prompt::maps(field<const char*>(topPanel,4))) navFlags|=2048u|512u;
+        if (local_pause::state().seat==2) navFlags|=16u;
+        if (storage.splitSessionActive || storage.guestModal || (campaign_menu::route() && storage.joinedPad)) navFlags |= 8u;
+        if (storage.guestModal && (!privateShop || (local_menu::owner()&2))) navFlags |= 16u;
+        if (topPanel && (topPanel==storage.guestSelect || topPanel==storage.guestDevicePanel) &&
+                storage.joinedPad!=keyboardSeat)
+            navFlags |= 16u;
+        armory::Binding guestKeys((local_menu::owner()&2)!=0 && !local_menu::guestPC());
+        if (local_menu::owner()&2) navFlags |= 64u;
         if (twoLocalClients()) navFlags |= 8u | 32u;
         unifiedMask = reinterpret_cast<UnifiedInputFn>(GUEST_INPUT_ADDRESS)(
             nullptr, nullptr, nullptr,
@@ -2077,36 +2153,42 @@ extern "C" void poll_specops_join() {
 
     if (storage.status != 4) return;
 
-    if (!count || count > 16) {
-        storage.profilePending = false;
-        return;
-    }
-
-    // Progress is mirrored on profile/menu transitions, never from the UI frame loop.
-    if (storage.profilePending) {
-        if (!inSpecOps || showingProfile) {
-            storage.profilePending = false;
-        } else {
-            const auto* top = field<const Byte*>(context, menuStack + (count - 1) * sizeof(Byte*));
-            if (top != storage.activeMenu && !textEquals(field<const char*>(top, 4), "main_selection")) return;
-            storage.profilePending = false;
-            using NamedMenu = void (*)(const Byte*, const char*);
-            reinterpret_cast<NamedMenu>(0x5262A0)(context, "main_selection");
-            reinterpret_cast<NamedMenu>(0x544A50)(context, "mw3_so_profile");
-            return;
-        }
-    }
-    if (!joining && !inRoom) return;
-
-    using GetTicks = U32 (__attribute__((stdcall)) *)();
-    const U32 now = api<GetTicks>(0x7E224C)();
-    if (now - storage.lastPoll < 16u) return;
-    storage.lastPoll = now;
-    ++storage.padPolls;
+    menu_pulse::update(storage,topPanel);
+    if (!count || count > 16) return;
     if (!storage.xinputChecked) {
         loadInputApis(storage);
         storage.xinputChecked = 1;
     }
+#ifdef GUEST_INPUT_ADDRESS
+    prompts::update(storage,context,unifiedMask&255u,
+        *reinterpret_cast<const U32*>(GUEST_INPUT_STATE_ADDRESS+SPLIT_MENU_GESTURE),
+        joining,menuHasFocus(storage),inRoom && !joining);
+    if (storage.front) stock_prompt::update(storage,topPanel);
+#endif
+    if (storage.front) {
+        auto& ui=*storage.front;
+        if (topPanel==storage.modes) operation_room::refresh(ui.mode);
+        if (baseMap) operation_room::mapFocus(ui.maps[topPanel==storage.missions],const_cast<Byte*>(topPanel));
+        if (operation)
+            operation_room::refresh(ui.room[topPanel==storage.missionSetup],(storage.joinKeys&128u)!=0 && storage.joinKeys!=~0u);
+        for (U32 i=0;i<2;++i) {
+            if (topPanel==ui.packs[i]) operation_room::refresh(ui.pack[i]);
+            if (topPanel==ui.dlc[i]) inRoom=true;
+        }
+        if (topPanel==ui.chaos) inRoom=true;
+    }
+    if (!joining && !inRoom) {
+        storage.joinKeys=~0u;
+        storage.pressedMask=storage.backPressedMask=~0u;
+        storage.keyStateMask=3u;
+        return;
+    }
+
+    using GetTicks = U32 (__attribute__((stdcall)) *)();
+    const U32 now = api<GetTicks>(0x7E224C)();
+    if (now == storage.lastPoll) return;
+    storage.lastPoll = now;
+    ++storage.padPolls;
 #ifdef GUEST_INPUT_ADDRESS
     const U32 connected = unifiedMask & 0xFFu;
     const U32 pressed = (unifiedMask >> 8) & 0xFFu;
@@ -2141,6 +2223,25 @@ extern "C" void poll_specops_join() {
     const bool backKeyDown = focused && storage.getKeyState && (storage.getKeyState(0x08) < 0);
     const bool tabPressed = tabDown && !(storage.keyStateMask & 1u);
     const bool backKeyPressed = backKeyDown && !(storage.keyStateMask & 2u);
+    U32 shortcuts=unifiedMask>>24;
+    if (focused && storage.getKeyState) {
+        if (storage.getKeyState('X')<0) shortcuts|=4;
+        if (storage.getKeyState('Y')<0) shortcuts|=8;
+        if (storage.getKeyState(0x70)<0 || storage.getKeyState('G')<0) shortcuts|=64;
+        if (storage.getKeyState('Y')<0 && inRoom) shortcuts|=128;
+        if (storage.getKeyState(0x71)<0) shortcuts|=16; // F2
+        if (storage.getKeyState(0x72)<0) shortcuts|=32; // F3
+    }
+    const U32 actions=shortcuts & ~storage.joinKeys;
+    storage.joinKeys=focused ? shortcuts : ~0u;
+
+    if (focused && (actions&64u) && (operation || baseMap)) {
+        auto* summary=baseMap ? storage.front->maps[topPanel==storage.missions].summary :
+                              storage.front->room[topPanel==storage.missionSetup].summary;
+        using Action=void (*)(const Byte*,Byte*,const HandlerSet*);
+        reinterpret_cast<Action>(0x61D050)(context,summary,field<const HandlerSet*>(summary,itemAction));
+        return;
+    }
 
     const U32 oldPad = storage.joinedPad;
     const U32 newPresses = pressed & ~storage.pressedMask;
@@ -2158,6 +2259,22 @@ extern "C" void poll_specops_join() {
             storage.joinedPad = keyboardSeat;
         }
     }
+    if (joining && storage.pendingJoin) {
+        if (storage.pendingJoin==1 && !oldPad) storage.joinedPad=keyboardSeat;
+        if (storage.pendingJoin==2) storage.joinedPad=0;
+        storage.pendingJoin=0;
+    }
+    if (oldPad!=storage.joinedPad) {
+#ifdef GUEST_INPUT_ADDRESS
+        auto& pc=local_menu::desktop();
+        pc.valid=pc.cycle=0;
+        // J2 leaving, unplugging or changing profiles cannot vacate J1.
+        if (storage.joinedPad==keyboardSeat && storage.prompts && storage.prompts->host)
+            pc.host=*reinterpret_cast<const U32*>(GUEST_INPUT_STATE_ADDRESS+56);
+#endif
+        storage.guestId=0;
+        if (storage.joinedPad) refreshGuestCard(storage);
+    }
     storage.keyStateMask = (tabDown ? 1u : 0u) | (backKeyDown ? 2u : 0u);
     storage.connectedMask = connected;
     storage.pressedMask = pressed;
@@ -2169,8 +2286,17 @@ extern "C" void poll_specops_join() {
     const bool padContinue = oldPad != 0 && oldPad != keyboardSeat && storage.joinedPad == oldPad &&
                              ob < 8u && ((newPresses & (1u << ob)) != 0);
     const bool keyboardContinue = oldPad == keyboardSeat && storage.joinedPad == keyboardSeat && tabPressed;
-    if (focused && joining && !inRoom && (padContinue || keyboardContinue)) {
+    if (focused && joining && !inRoom) {
+        const HandlerSet* next=nullptr;
+        if (actions&2) next=field<const HandlerSet*>(storage.joinGuest.waitingItems[12],itemAction);
+        else if (actions&4) next=storage.hostProfile;
+        else if (actions&8) next=storage.hostDevice;
+        else if ((actions&16) && storage.joinedPad) next=storage.guestProfile;
+        else if ((actions&32) && storage.joinedPad && storage.guestId) next=storage.guestDevice;
+        else if (oldPad && oldPad==storage.joinedPad && (padContinue || keyboardContinue || (actions&1)))
+            next=storage.chooseMode;
+        if (!next) return;
         using RunAction = void (*)(const Byte*, Byte*, const HandlerSet*);
-        reinterpret_cast<RunAction>(0x61D050)(context, storage.joinContinue, storage.continueToLobby);
+        reinterpret_cast<RunAction>(0x61D050)(context, storage.joinContinue, next);
     }
 }

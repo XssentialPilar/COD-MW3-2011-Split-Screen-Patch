@@ -26,6 +26,95 @@ struct Pair { ScreenPlacement view, full; };
 struct Hud { U32 thread; Pair* active; Pair seats[2]; };
 static_assert(sizeof(Hud)==440);
 Hud& hud() { return *reinterpret_cast<Hud*>(HUD_DATA); }
+
+// 485A78 loads ui/hud.txt and ui/patch_hud.txt into a 0x2298-byte
+// context. 626D64 enumerates +38 using the count at +A38. Window flags
+// are indexed separately by the physical UI slot (44C892 and 6256F2).
+// PC assets have room for slot zero only. Each context therefore needs
+// its own mutable windows, even though both use slot zero internally.
+struct Menu;
+struct Item {
+    U32 beforeParent[0xec/4];
+    Menu* parent;
+    U32 rest[(0x180-0xf0)/4];
+};
+struct Menu {
+    U32* transitions;
+    const char* name;
+    U32 window[(0x4c-8)/4];
+    U32 flags;
+    U32 style[(0xa8-0x50)/4];
+    U32 count;
+    Item** items;
+};
+struct Interface {
+    U32 slot;
+    U32 header[(0x38-4)/4];
+    Menu* menus[640];
+    U32 count;
+};
+static_assert(sizeof(Menu)==0xb0 && sizeof(Item)==0x180);
+static_assert(__builtin_offsetof(Menu,flags)==0x4c);
+static_assert(__builtin_offsetof(Interface,count)==0xa38);
+
+bool pauseOverlay(const char* name) {
+    if (!name) return false;
+    for (const char c : "pause_blur")
+        if (*name++!=c) return false;
+    return true;
+}
+
+struct Arena {
+    U32* next;
+    U32 remaining;
+    void* copy(const void* src, U32 bytes) {
+        if (!src || bytes>remaining) return nullptr;
+        U32* dst=next;
+        next+=bytes/4;
+        remaining-=bytes;
+        U32 words=bytes/4;
+        U32* out=dst;
+        asm volatile("cld; rep movsl" : "+D"(out), "+S"(src), "+c"(words) :: "memory","cc");
+        return dst;
+    }
+};
+
+void registerGuestHud() {
+    if (*reinterpret_cast<const unsigned char*>(0xA98AAC) ||
+        *reinterpret_cast<const U32*>(0x9310F0)!=2) return;
+    auto& primary=*reinterpret_cast<const Interface*>(HUD_INTERFACE);
+    auto& guest=*reinterpret_cast<Interface*>(HUD_INTERFACE+0x2298);
+    // Native level initialization clears both interfaces. Publish only a
+    // complete list. Never reuse the previous map's asset pointers.
+    guest.count=0;
+    if (!primary.count || primary.count>640) return;
+    Arena pool{reinterpret_cast<U32*>(HUD_DATA+sizeof(Hud)),0x80000};
+    for (U32 i=0;i<primary.count;++i) {
+        auto* menu=static_cast<Menu*>(pool.copy(primary.menus[i],sizeof(Menu)));
+        if (!menu || menu->count>pool.remaining/sizeof(Item)) return;
+        // The PC pause handler closes this overlay only on its own interface.
+        // Leaving it open makes 620470 contribute 4.8 to every guest camera
+        // at 5758C6. Pause itself is drawn by the global PC interface.
+        if (pauseOverlay(menu->name)) menu->flags &= ~6u; // 4863E0
+        // The menu data owns four 24-byte transition records starting
+        // at +6C (421660). Strings, materials and scripts stay engine-owned.
+        menu->transitions=static_cast<U32*>(pool.copy(menu->transitions,0xd4));
+        if (!menu->transitions) return;
+        if (menu->count) {
+            menu->items=static_cast<Item**>(pool.copy(menu->items,menu->count*sizeof(Item*)));
+            if (!menu->items) return;
+        }
+        for (U32 j=0;j<menu->count;++j) {
+            auto* item=static_cast<Item*>(pool.copy(menu->items[j],sizeof(Item)));
+            if (!item) return;
+            item->parent=menu; // 6256AB
+            menu->items[j]=item;
+        }
+        guest.menus[i]=menu;
+    }
+    guest.slot=0;
+    guest.count=primary.count;
+}
 U32 tid() { U32 id; asm volatile("movl %%fs:0x24, %0":"=r"(id)); return id; }
 
 void prepare(ScreenPlacement& p, const ScreenPlacement& original, U32 seat) {
@@ -36,7 +125,9 @@ void prepare(ScreenPlacement& p, const ScreenPlacement& original, U32 seat) {
     const float rows=static_cast<float>(seat ? height-height/2 : height/2);
     // Keep the real safe-area anchors and increase only the uniform HUD scale.
     const float fit=w/640.f < rows/480.f ? w/640.f : rows/480.f;
-    const float scale=fit*1.10f < w/640.f ? fit*1.10f : w/640.f;
+    // Match both axes and preserve the same physical safe-area anchors on
+    // odd-height outputs. The frontend still uses its stock placement.
+    const float scale=fit*1.36f < w/640.f ? fit*1.36f : w/640.f;
     const float ratio=rows/h;
     p.realViewportBase[1]*=ratio;
     p.realViewportSize[1]=rows;
@@ -61,6 +152,7 @@ void prepare(ScreenPlacement& p, const ScreenPlacement& original, U32 seat) {
 }
 }
 extern "C" __attribute__((section(".entry"))) void split_hud(U32 tag) {
+    if (tag==3) { registerGuestHud(); return; }
     Hud& s=hud();
     if (tag==0 || tag>2) { s.thread=0; return; }
     const U32 seat=tag-1;

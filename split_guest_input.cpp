@@ -1,9 +1,11 @@
 // Unified native input engine for MW3 Native Split Screen:
-// - Full Xbox (XInput: 360 / One / Series X|S) + PlayStation (HID/winmm: DS3 / DS4 / DualSense PS5) + DirectInput support
+// - XInput, PlayStation via the optional native SDL3 bridge, and legacy WinMM
 // - Hardware-accurate RawInput VID/PID + "IG_" XInput deduplication (zero double-polling / zero P1<->P2 cross-talk)
 // - Native Player 1 controller support across ALL Menus, Solo, Campaign & Split Screen
 // - Completely decoupled Player 2 input (Gamepad or NumLock-immune Keyboard without ever bleeding into P1)
 
+#include "split_local_menu.h"
+#include "pads/pad_api.h"
 using U32 = unsigned int;
 using U16 = unsigned short;
 using U8 = unsigned char;
@@ -22,13 +24,7 @@ extern "C" void* memcpy(void* dst, const void* src, unsigned int n) {
     return dst;
 }
 
-struct PadState {
-    U32 packet;
-    U16 buttons;
-    U8 leftTrigger;
-    U8 rightTrigger;
-    short leftX, leftY, rightX, rightY;
-};
+using PadState=pad_api::Input;
 static_assert(sizeof(PadState) == 16);
 
 struct JoyInfoEx {
@@ -137,7 +133,13 @@ struct GuestInput {
     U32 guestPauseRequestedAt;
     U32 guestPauseVisible;
     U32 guestStartDown;
+    U32 armoryHeld; // Gameplay buttons held across the last guest UI poll.
+    U32 menuGesture; // Host navigation and slot, plus unassigned join-pad activity.
 };
+static_assert(__builtin_offsetof(GuestInput,menuGesture)==SPLIT_MENU_GESTURE);
+static_assert(__builtin_offsetof(GuestInput,joyIsSonyMask)==88);
+static_assert(__builtin_offsetof(GuestInput,joySonyPid)==128);
+static_assert(__builtin_offsetof(GuestInput,guestPauseSlot)==SPLIT_PAUSE_REQUEST);
 static_assert(sizeof(GuestInput) <= 240);
 
 struct Command {
@@ -176,6 +178,8 @@ U32 nowTicks(const GuestInput& input) {
     return input.getTickCount ? input.getTickCount() : *reinterpret_cast<const U32*>(0x1CE2308u);
 }
 
+#include "split_native_pads.hpp"
+#include "split_feedback.hpp"
 void initialize(GuestInput& input) {
     using GetModule = Module (__attribute__((stdcall)) *)(const wchar_t*);
     using GetAddress = void* (__attribute__((stdcall)) *)(Module, const char*);
@@ -195,12 +199,20 @@ void initialize(GuestInput& input) {
     if (const auto kernel = getModule(L"kernel32.dll")) {
         input.getTickCount = reinterpret_cast<GetTickCountFn>(getAddress(kernel, "GetTickCount"));
         const auto loadEx = reinterpret_cast<LoadLibraryExW>(getAddress(kernel, "LoadLibraryExW"));
+#if MENU_DATA_ADDRESS
+        native_ps::load(kernel,getAddress,loadEx);
+#endif
         const wchar_t* libraries[] = {L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll"};
         for (const auto* name : libraries) {
             Module module = loadEx ? loadEx(name, nullptr, 0x800) : nullptr;
             if (module) {
                 input.getPadState = reinterpret_cast<GetPadState>(getAddress(module, "XInputGetState"));
-                if (input.getPadState) break;
+                if (input.getPadState) {
+#if MENU_DATA_ADDRESS
+                    feedback::state().send=reinterpret_cast<feedback::SetState>(getAddress(module,"XInputSetState"));
+#endif
+                    break;
+                }
             }
         }
     }
@@ -280,6 +292,9 @@ void scanDevices(GuestInput& input, U32 now) {
             continue;
         }
         const U32 vp = (static_cast<U32>(caps.wMid) << 16) | static_cast<U32>(caps.wPid);
+#if MENU_DATA_ADDRESS
+        native_ps::state().vp[j]=vp;
+#endif
         bool matchesRawIG = false;
         for (U32 k = 0; k < xVidPidCount; ++k) {
             if (xVidPid[k] == vp) { matchesRawIG = true; break; }
@@ -313,8 +328,10 @@ void scanDevices(GuestInput& input, U32 now) {
             input.joyIsSonyMask |= (1u << j);
             const bool namedDS3 = containsIgnoreCase(caps.szPname,"dualshock 3") ||
                                   containsIgnoreCase(caps.szPname,"playstation(r)3");
-            input.joySonyPid[j] = caps.wMid == 0x054Cu ? caps.wPid :
-                                  namedDS3 ? 0x0268u : rawSony == 1u ? sonyProduct : 0u;
+            const bool sense=containsIgnoreCase(caps.szPname,"dualsense");
+            input.joySonyPid[j] = caps.wMid==0x054Cu && caps.wPid ? caps.wPid :
+                                  namedDS3 ? 0x0268u : sense ? 0x0ce6u :
+                                  rawSony==1u ? sonyProduct : 0u;
         } else {
             input.joySonyPid[j] = 0u;
             if (caps.wMid <= 1u && caps.wNumButtons >= 10u && caps.wNumAxes >= 4u)
@@ -330,6 +347,9 @@ void scanDevices(GuestInput& input, U32 now) {
         input.joySonyPid[__builtin_ctz(winmm)] = sonyProduct;
     }
     input.connectedMask = mask;
+#if MENU_DATA_ADDRESS
+    native_ps::remember(input);
+#endif
     input.joyCapsScanned = 1;
     input.lastScanTick = now;
 }
@@ -339,11 +359,24 @@ void ensureFreshDevices(GuestInput& input) {
     if (!input.joyCapsScanned || (now - input.lastScanTick >= 1000u)) {
         scanDevices(input, now);
     }
+#if MENU_DATA_ADDRESS
+    native_ps::refresh(input);
+    // Never enumerate HID devices in a per-frame input loop. Probe just
+    // one vacant XInput port per interval between full device refreshes.
+    auto& poll=feedback::dynamics();
+    if (input.getPadState && now-input.lastScanTick>=32 && now-poll.probeTick>=32 &&
+        (input.connectedMask&15u)!=15u) {
+        poll.probeTick=now;
+        do { poll.port=(poll.port+1)&3u; } while (input.connectedMask&(1u<<poll.port));
+        PadState pad{};
+        if (!input.getPadState(poll.port,&pad)) input.connectedMask|=1u<<poll.port;
+    }
+#endif
 }
 
 bool gameHasFocus(GuestInput& input) {
     const U32 now = nowTicks(input);
-    if (input.lastFocusTick && (now - input.lastFocusTick) < 64u) {
+    if (input.lastFocusTick && (now - input.lastFocusTick) < 12u) {
         return input.cachedFocused != 0u;
     }
     using GetForeground = void* (__attribute__((stdcall)) *)();
@@ -473,7 +506,7 @@ bool pollDirectInputPad(GuestInput& input, U32 joyIdx, PadState& out) {
 }
 
 // Unified slot polling: 1..4 = XInput 0..3, 6..9 = PlayStation/DirectInput 0..3.
-// NEVER stalls on disconnected slots because connectedMask is refreshed only once/sec.
+// Poll only ports known to be connected. Device discovery is throttled separately.
 bool pollUnifiedSlot(GuestInput& input, U32 slot, PadState& out) {
     if (slot >= 1u && slot <= 4u) {
         const U32 xi = slot - 1u;
@@ -483,6 +516,12 @@ bool pollUnifiedSlot(GuestInput& input, U32 slot, PadState& out) {
         return false;
     }
     if (slot >= 6u && slot <= 9u) {
+#if MENU_DATA_ADDRESS
+        if (native_ps::has(slot)) {
+            out=native_ps::state().frame[slot-6].pad;
+            return true;
+        }
+#endif
         return pollDirectInputPad(input, slot - 6u, out);
     }
     return false;
@@ -532,7 +571,18 @@ U32 angleToShort(float degrees) {
     return static_cast<U32>(rounded) & 0xffffu;
 }
 
-void keyboardP2(const GuestInput& input, PadState& pad) {
+constexpr U32 keypadCycleEdge=1u<<16;
+void keyboardP2(GuestInput& input, PadState& pad) {
+    // Numpad minus may be pressed and released between guest commands.
+    if (input.p2NumScanMask&keypadCycleEdge) {
+        input.p2NumScanMask&=~keypadCycleEdge;
+        input.prevButtons&=~0x8000u;
+        pad.buttons|=0x8000u;
+    }
+    if (input.p2NumScanMask&0xc000u) {
+        pad.buttons|=1u;
+        input.p2NumScanMask&=~0x8000u;
+    }
     // With Num Lock off, Windows assigns the same VK to a keypad key and an
     // arrow. WndProc's extended bit identifies the separate aiming keys.
     const int kRight = down(input, 0x66) || numScanDown(input, 0x4Du - 0x47u); // Numpad 6 (scan 0x4D)
@@ -573,10 +623,27 @@ void selectGuestLoadout(Command& command, const U32* serverWeapons) {
     }
 }
 
+// The host command has already been packed. Changing only that copy leaves
+// cg.weaponSelect and the next CL_CreateCmd on the previous slot. Run the
+// original binding 66 path directly (the physical mouse may belong to J2).
+void cycleHost(Command& command) {
+    const auto& selected=*reinterpret_cast<const volatile U32*>(0x9945bc);
+    const auto& alternate=*reinterpret_cast<const volatile U32*>(0x9945c0);
+    const U32 old=selected, oldAlt=alternate;
+    reinterpret_cast<void(*)(U32,U32)>(0x4a5f70)(0,1);
+    const U32 next=selected, alt=alternate;
+    if (next==old && alt==oldAlt) return; // no valid switch, or scripted lock
+    // Publish through the same setter as 44CA7E, including the alternate
+    // mode that 57DE7E packs into the buttons mask.
+    reinterpret_cast<void(*)(U32,U32,U32,U32)>(0x475f50)(0,next,command.offhand,alt);
+    command.weapon=next;
+    command.buttons=(command.buttons&~0x400000u) | (alt ? 0x400000u : 0u);
+}
+
 void applyPadToCommand(Command* command, float* viewAngles, const float* deltaAngles,
                        const PadState& pad, U32 elapsed, const U32* serverWeapons,
                        U32& prevButtons, U32& stance, U32& stanceHoldMs,
-                       U32& targetWeapon, U32& switchHoldMs, bool mergeWithExisting) {
+                       U32& targetWeapon, U32& switchHoldMs, bool mergeWithExisting, U32 wheel=0) {
     const signed char fwd = static_cast<signed char>(axisLinear(pad.leftY, 7849));
     const signed char rgt = static_cast<signed char>(axisLinear(pad.leftX, 7849));
     if (!mergeWithExisting || fwd != 0) command->forward = fwd;
@@ -588,12 +655,27 @@ void applyPadToCommand(Command* command, float* viewAngles, const float* deltaAn
     if (pad.buttons & 0x1000u) command->buttons |= 0x00000400u;
     if (pad.buttons & 0x4000u) command->buttons |= 0x00000020u; // Native +usereload.
     if (pad.buttons & 0x0080u) command->buttons |= 0x00000004u;
-    if (pad.buttons & 0x0040u) command->buttons |= 0x00002000u;
+    // +breath_sprint (binding 9) drives two native keys. Bit 13 alone is
+    // hold-breath. The movement path at 57D5F9 reads bit 1 for sprint.
+    if (pad.buttons & 0x0040u) command->buttons |= 0x00002002u;
     if (pad.buttons & 0x0200u) command->buttons |= 0x00004000u;
     if (pad.buttons & 0x0100u) command->buttons |= 0x00008000u;
 
     const U32 clampedElapsed = elapsed < 100u ? elapsed : 100u;
     const U32 prev = prevButtons;
+#if MENU_DATA_ADDRESS && INPUT_CONTEXT
+    if (((pad.buttons^prev)&0x2eu) && !*reinterpret_cast<const U8*>(0xa98aac) &&
+        local_menu::playing(!mergeWithExisting)) {
+        constexpr U32 slots[]={0x20,2,4,8}; // Back, down, left, right
+        for (U32 i=0;i<4;++i) if ((pad.buttons^prev)&slots[i])
+            local_menu::action(mergeWithExisting ? 0 : 1,i,(pad.buttons&slots[i])!=0);
+    }
+#endif
+    // "skip" is a script notification (binding 80), not a usercmd bit.
+    // Deliver it once to the same local client that pressed D-pad Up.
+    if ((pad.buttons & ~prev & 1u) && (*reinterpret_cast<const U32*>(0x9310f0)==2 || mergeWithExisting) &&
+        !*reinterpret_cast<const U8*>(0xa98aac) && local_menu::playing(!mergeWithExisting))
+        reinterpret_cast<void(*)(U32,U32)>(0x4af140)(mergeWithExisting ? 0u : 1u,80);
     const bool bHeld = (pad.buttons & 0x2000u) != 0;
     const bool bWasHeld = (prev & 0x2000u) != 0;
     if (bHeld) {
@@ -610,7 +692,27 @@ void applyPadToCommand(Command* command, float* viewAngles, const float* deltaAn
     else if (stance == 2u) command->buttons |= 0x00000100u;
 
     const bool yPressed = (pad.buttons & 0x8000u) != 0 && (prev & 0x8000u) == 0;
-    if (yPressed && serverWeapons) {
+    // The downed-player script listens for the native weapnext notification
+    // even when there is no second inventory slot. A routed mouse-wheel
+    // command has already passed through split_notify_key.
+    if (yPressed && (*reinterpret_cast<const U32*>(0x9310f0)==2 || mergeWithExisting) &&
+            !*reinterpret_cast<const U8*>(0xa98aac) && local_menu::playing(!mergeWithExisting)) {
+        reinterpret_cast<void(*)(U32,U32)>(0x4af140)(mergeWithExisting ? 0u : 1u,66);
+        if (mergeWithExisting) cycleHost(*command);
+    }
+    const U32 equipped=(!mergeWithExisting && serverWeapons) ? serverWeapons[(0x330-0x234)/4] : 0;
+    if (!mergeWithExisting && switchHoldMs && targetWeapon) {
+        bool owned=false;
+        for (U32 i=0;serverWeapons && i<15;++i)
+            if (serverWeapons[i]==targetWeapon) { owned=true; break; }
+        if (!owned || equipped==targetWeapon) {
+            switchHoldMs=targetWeapon=0;
+        }
+    }
+    if (!mergeWithExisting && (yPressed || wheel) && serverWeapons) {
+        // A second press before acknowledgement is relative to the pending
+        // slot. Mouse scrolls are individual events, never a held pad button.
+        const U32 current=switchHoldMs ? targetWeapon : equipped;
         U32 primaries[15];
         U32 count = 0;
         const auto* const* defs = reinterpret_cast<const U8* const*>(0x1D39E70);
@@ -623,25 +725,24 @@ void applyPadToCommand(Command* command, float* viewAngles, const float* deltaAn
             }
         }
         if (count >= 2u) {
-            U32 next = primaries[0];
+            U32 next = primaries[wheel==2 ? count-1 : 0];
             for (U32 i = 0; i < count; ++i) {
-                if (primaries[i] == command->weapon) {
-                    next = primaries[(i + 1u) % count];
+                if (primaries[i] == current) {
+                    next = primaries[(i + (wheel==2 ? count-1 : 1)) % count];
                     break;
                 }
             }
             targetWeapon = next;
-            switchHoldMs = 400u;
+            // The guest's command is rebuilt from the committed selection
+            // every frame. Keep requesting the new slot across drop/raise.
+            switchHoldMs = 2000u;
         }
     }
-    if (switchHoldMs > 0u && targetWeapon != 0u) {
-        if (command->weapon == targetWeapon) {
-            targetWeapon = 0u;
-            switchHoldMs = 0u;
-        } else {
-            command->weapon = targetWeapon;
-            switchHoldMs = switchHoldMs > clampedElapsed ? switchHoldMs - clampedElapsed : 0u;
-        }
+    if (!mergeWithExisting && switchHoldMs && targetWeapon) {
+        // Preserve the temporary item returned by 4D4A70 until it is released.
+        if (!(serverWeapons[(0x334-0x234)/4]&2u)) command->weapon = targetWeapon;
+        switchHoldMs = switchHoldMs > clampedElapsed ? switchHoldMs - clampedElapsed : 0u;
+        if (!switchHoldMs) targetWeapon=0;
     }
     prevButtons = pad.buttons;
 
@@ -674,7 +775,7 @@ void pushEngineKey(U32 key) {
     que(t, 1u, key, 0u, 0u, nullptr);
 }
 
-void driveUiNavigation(GuestInput& input, const PadState& pad, U32 elapsed) {
+void driveUiNavigation(GuestInput& input, const PadState& pad, U32 elapsed, bool localGuest=false) {
     U32 nav = 0;
     if ((pad.buttons & 0x0001u) || pad.leftY > 18000) nav |= 1u;   // Up
     if ((pad.buttons & 0x0002u) || pad.leftY < -18000) nav |= 2u;  // Down
@@ -707,12 +808,20 @@ void driveUiNavigation(GuestInput& input, const PadState& pad, U32 elapsed) {
         input.p1MenuRepeatMs = 0u;
     }
     const U32 fire = fresh | (dirRepeat ? (nav & 0x0Fu) : 0u);
-    if (fire & 1u) pushEngineKey(0x9Au);       // K_UPARROW
-    if (fire & 2u) pushEngineKey(0x9Bu);       // K_DOWNARROW
-    if (fire & 4u) pushEngineKey(0x9Cu);       // K_LEFTARROW
-    if (fire & 8u) pushEngineKey(0x9Du);       // K_RIGHTARROW
-    if (fire & 16u) pushEngineKey(0x0Du);      // K_ENTER
-    if (fire & (32u | 64u)) pushEngineKey(0x1Bu); // K_ESCAPE
+    // Dispatch only J2's menu events to the native UI handler. Queuing these
+    // globally would send Enter/Escape to the host's gameplay bindings.
+    const auto send = [localGuest](U32 key) {
+        if (!localGuest) return pushEngineKey(key);
+        const auto ui = reinterpret_cast<void(*)(U32,U32,U32)>(0x4D9850);
+        ui(0,key,1);
+        ui(0,key,0);
+    };
+    if (fire & 1u) send(0x9Au);
+    if (fire & 2u) send(0x9Bu);
+    if (fire & 4u) send(0x9Cu);
+    if (fire & 8u) send(0x9Du);
+    if (fire & 16u) send(0x0Du);
+    if (fire & (32u | 64u)) send(0x1Bu);
     input.p1MenuPrevNav = nav;
     input.menuPrevButtons = pad.buttons;
 }
@@ -740,6 +849,9 @@ void sampleP2Input(GuestInput& input, PadState& pad, U32 admittedPad, U32 time,
         input.padSlot = 0;
         input.fromMenu = 0;
         input.source = 2;
+#if MENU_DATA_ADDRESS
+        if (local_menu::guestPC()) return;
+#endif
         keyboardP2(input, pad);
         return;
     }
@@ -778,6 +890,57 @@ void sampleP2Input(GuestInput& input, PadState& pad, U32 admittedPad, U32 time,
     }
 }
 
+#if MENU_DATA_ADDRESS
+// Take the values already processed by IW5's configurable PC input pipeline.
+// command->time can repeat across render passes. Accumulate motion until the
+// guest queue advances, and discard the sample on a restart or a UI boundary.
+void routeDesktop(GuestInput& input,Command* cmd,float* angles,U32 admitted,U32 flags,bool usingPad) {
+    if (!(flags&8) || admitted!=5 || !cmd || !angles) return;
+    auto& pc=local_menu::desktop();
+    if (usingPad) pc.host=input.p1PadSlot;
+    if (!local_menu::guestPC()) return;
+    const bool capture=input.cachedFocused && !local_menu::blocksInput(1,flags&2) &&
+        (!feedback::read(CAMPAIGN_PLAYING) || feedback::read(CAMPAIGN_STATE+8));
+    if (!capture || !pc.valid || cmd->time-pc.stamp>100) {
+        pc.deltaPitch=pc.deltaYaw=0;
+        pc.buttons=0;
+        if (!capture || (pc.valid && cmd->time-pc.stamp>100)) pc.cycle=0;
+    }
+    pc.valid=capture;
+    pc.stamp=cmd->time;
+    if (capture) {
+        pc.deltaPitch+=angles[0]-pc.pitch;
+        pc.deltaYaw+=angles[1]-pc.yaw;
+        pc.buttons|=cmd->buttons & ~0x400000u;
+        pc.forward=cmd->forward;
+        pc.right=cmd->right;
+    }
+    angles[0]=pc.pitch;
+    angles[1]=pc.yaw;
+    cmd->pitch=angleToShort(pc.pitch);
+    cmd->yaw=angleToShort(pc.yaw);
+    cmd->buttons&=0x400000u;
+    cmd->forward=cmd->right=0;
+}
+void applyDesktop(Command& cmd,float* angles,const float* delta) {
+    auto& pc=local_menu::desktop();
+    if (!pc.valid || cmd.time-pc.stamp>100) return;
+    pc.valid=0;
+    cmd.buttons|=pc.buttons;
+    cmd.forward=pc.forward;
+    cmd.right=pc.right;
+    if (!angles || !delta) return;
+    float pitch=angles[0]+delta[0]+pc.deltaPitch;
+    if (pitch>180) pitch-=360;
+    if (pitch< -180) pitch+=360;
+    angles[0]=(pitch>85 ? 85 : pitch< -85 ? -85 : pitch)-delta[0];
+    angles[1]+=pc.deltaYaw;
+    if (angles[1]>180) angles[1]-=360;
+    if (angles[1]< -180) angles[1]+=360;
+    cmd.pitch=angleToShort(angles[0]);
+    cmd.yaw=angleToShort(angles[1]);
+}
+#endif
 void handleP1Gamepad(Command* command, float* viewAngles, const float* deltaAngles,
                      GuestInput* input, U32 p2AdmittedPad, U32 elapsed,
                      U32 flags, const U32* serverWeapons) {
@@ -785,11 +948,14 @@ void handleP1Gamepad(Command* command, float* viewAngles, const float* deltaAngl
     if (!input->initialized) initialize(*input);
     ensureFreshDevices(*input);
     if (!gameHasFocus(*input)) {
+#if MENU_DATA_ADDRESS
+        routeDesktop(*input,command,viewAngles,p2AdmittedPad,flags,false);
+#endif
         input->hostCommandOwner = 0;
         return;
     }
 
-    const bool uiOpen = (flags & 2u) != 0;
+    const bool uiOpen = local_menu::blocksInput(0, (flags & 2u) != 0);
     const bool splitActive = (flags & 8u) != 0;
     const U32 reservedP2 = ((p2AdmittedPad >= 1u && p2AdmittedPad <= 4u) ||
                             (p2AdmittedPad >= 6u && p2AdmittedPad <= 9u))
@@ -821,10 +987,24 @@ void handleP1Gamepad(Command* command, float* viewAngles, const float* deltaAngl
             }
         }
     }
+#if MENU_DATA_ADDRESS
+    routeDesktop(*input,command,viewAngles,p2AdmittedPad,flags,havePad && padHasActivity(pad));
+#endif
     if (!havePad) {
         input->hostCommandOwner = 0;
+#if MENU_DATA_ADDRESS
+        *reinterpret_cast<U32*>(HOST_PAD_ACTIVE)=0;
+#endif
         return;
     }
+#if MENU_DATA_ADDRESS
+    auto& hostDevice=*reinterpret_cast<U32*>(HOST_PAD_ACTIVE);
+    if (padHasActivity(pad) || local_menu::guestPC()) hostDevice=input->p1PadSlot;
+    else if (!uiOpen && command && ((command->buttons & ~0x400000u) || command->forward ||
+             command->right || (viewAngles && (viewAngles[0]!=local_menu::desktop().pitch ||
+                                                viewAngles[1]!=local_menu::desktop().yaw))))
+        hostDevice=0;
+#endif
     if (input->hostCommandOwner != input->p1PadSlot) {
         resetPadGestures(input->p1PrevButtons, input->p1StanceHoldMs,
                          input->p1TargetWeapon, input->p1SwitchHoldMs);
@@ -859,14 +1039,24 @@ void handleP1Gamepad(Command* command, float* viewAngles, const float* deltaAngl
 //   bits  0..7 : connectedMask (0..3 XInput, 4..7 PlayStation/DirectInput)
 //   bits  8..15: confirmMask   (A/Cross or Start/Options currently down)
 //   bits 16..23: backMask      (B/Circle currently down)
+U32 menuGesture(const PadState& pad) {
+    U32 gesture=pad.buttons;
+    if (pad.leftTrigger>35 || pad.rightTrigger>35 || pad.rightX>12000 ||
+        pad.rightX< -12000 || pad.rightY>12000 || pad.rightY< -12000) gesture|=0x400;
+    if (pad.leftY>18000) gesture|=1;
+    if (pad.leftY< -18000) gesture|=2;
+    if (pad.leftX< -18000) gesture|=4;
+    if (pad.leftX>18000) gesture|=8;
+    return gesture;
+}
 U32 handleMenuGamepad(GuestInput* input, U32 p2AdmittedPad, U32 flags) {
     if (!input) return 0u;
-    if (flags & 2u) clearGuestKeys(*input); // A paused server may produce no guest frames.
+    if ((flags & 2u) && !local_menu::owner()) clearGuestKeys(*input);
     if (!input->initialized) initialize(*input);
     const U32 now = nowTicks(*input);
     U32 elapsed = input->menuLastPollTick ? (now - input->menuLastPollTick) : 16u;
-    if (elapsed < 8u) {
-        // Avoid double-polling within the same frame, preserve full cached button masks for 180Hz+ displays
+    if (!elapsed && input->menuLastPollTick) {
+        // Only coalesce duplicate UI calls in this clock tick.
         return input->menuLastResult;
     }
     input->menuLastPollTick = now;
@@ -878,14 +1068,23 @@ U32 handleMenuGamepad(GuestInput* input, U32 p2AdmittedPad, U32 flags) {
     const bool suppressJoinPad = (flags & 1u) != 0; // On mw3_so_join wait screen
     const bool uiActive = (flags & 2u) != 0;
     const bool splitActive = (flags & 8u) != 0;
+    const bool waiting = suppressJoinPad && !p2AdmittedPad;
+    const bool choosingHost = !splitActive && !suppressJoinPad && !(flags & (16u|32u|256u));
+    // The device that opened registration owns J1. A previously active but
+    // now idle pad is available to J2, even with several pads connected.
+    if (waiting && !(flags & 1024u)) input->p1PadSlot=0;
+#if MENU_DATA_ADDRESS
+    if (waiting && (flags & 1024u) && local_menu::desktop().host)
+        input->p1PadSlot=local_menu::desktop().host;
+#endif
     const U32 reservedP2 = ((p2AdmittedPad >= 1u && p2AdmittedPad <= 4u) ||
                             (p2AdmittedPad >= 6u && p2AdmittedPad <= 9u))
-                           ? p2AdmittedPad : (splitActive ? input->padSlot : 0u);
-    if (splitActive && reservedP2 != 0u && input->p1PadSlot == reservedP2) {
+                           ? p2AdmittedPad : (splitActive && !waiting && !p2AdmittedPad ? input->padSlot : 0u);
+    if ((splitActive || suppressJoinPad || (flags&256u)) && reservedP2 && input->p1PadSlot==reservedP2) {
         input->p1PadSlot = 0u;
     }
 
-    U32 connected = 0u, confirm = 0u, back = 0u;
+    U32 connected = 0u, confirm = 0u, back = 0u, waitingActivity=0;
     if (!(flags & 32u)) {
         input->guestPauseSlot = 0; // No active local match (frontend or map exit).
         input->guestPauseVisible = 0;
@@ -905,41 +1104,146 @@ U32 handleMenuGamepad(GuestInput* input, U32 p2AdmittedPad, U32 flags) {
     for (U32 i = 0; i < 8u; ++i) {
         const U32 slot = scanOrder[i];
         PadState cand{};
-        if (!pollUnifiedSlot(*input, slot, cand)) continue;
+        const bool online=pollUnifiedSlot(*input, slot, cand);
+        U32 fresh=online ? menuGesture(cand) : 0;
+#if MENU_DATA_ADDRESS
+        auto& previousMenu=local_menu::desktop().previousMenu[i];
+        const U32 previousGesture=previousMenu;
+        previousMenu=static_cast<unsigned short>(fresh);
+        fresh&=~previousGesture;
+#endif
+        if (!online) continue;
         connected |= (1u << i);
         if (cand.buttons & 0x1010u) confirm |= (1u << i); // A/Cross or Start/Options
         if (cand.buttons & 0x2000u) back |= (1u << i);    // B/Circle
         if (!focused || !uiActive) continue;
-        if (splitActive && slot == reservedP2) {
+        if (suppressJoinPad && !p2AdmittedPad && (slot!=input->p1PadSlot || !(flags&1024u)) && menuGesture(cand))
+            waitingActivity|=1u<<i;
+        if ((splitActive || suppressJoinPad || (flags&256u)) && slot == reservedP2) {
             activeGuest = cand;
             continue;
         }
         if (slot == input->p1PadSlot) {
             activeP1 = cand;
             haveP1 = true;
-        } else if (!candidateSlot && !suppressJoinPad && padHasActivity(cand)) {
+        } else if (!candidateSlot && !waiting && (choosingHost ? fresh!=0 : padHasActivity(cand))) {
             candidateSlot = slot;
             candidate = cand;
         }
     }
 
-    if (!haveP1 && candidateSlot) {
+    if (focused && uiActive && !haveP1) input->p1PadSlot=0;
+    if (candidateSlot && (!haveP1 || (choosingHost && !menuGesture(activeP1)))) {
+        if (candidateSlot!=input->p1PadSlot) input->p1MenuPrevNav=0;
         input->p1PadSlot = candidateSlot;
         activeP1 = candidate;
         haveP1 = true;
     }
+    // The guest can navigate common lobbies, but must never take over a
+    // host-owned pause screen, shop or in-game command stream.
+    const bool shared=(flags&256u) && !(flags&32u) && !guestMenu && !suppressJoinPad;
+    const bool guestNav=shared && reservedP2 && menuGesture(activeGuest) &&
+                        (!haveP1 || !menuGesture(activeP1));
+    if (guestNav) {
+        activeP1=activeGuest;
+        haveP1=true;
+    }
+    // Mirror physical menu input only. Synthetic Enter/Esc events and
+    // gameplay triggers must not change which prompts the frontend shows.
+    const U32 navSlot=guestNav ? reservedP2 : input->p1PadSlot;
+#if MENU_DATA_ADDRESS
+    const U32 previous=((input->menuGesture>>16)&255u)==navSlot ? input->menuGesture : 0;
+    if (!guestNav && haveP1 && (menuGesture(activeP1)&~previous))
+        *reinterpret_cast<U32*>(HOST_PAD_ACTIVE)=navSlot;
+#endif
+    input->menuGesture=(haveP1 ? menuGesture(activeP1)|(navSlot<<16) : 0) | (waitingActivity<<24);
     if (guestMenu && focused && uiActive) {
         input->guestStartDown = (activeGuest.buttons & 0x0010u) ? reservedP2 : 0;
-        driveUiNavigation(*input,activeGuest,elapsed);
-    } else if (focused && uiActive && haveP1 && (!suppressJoinPad || reservedP2 != 0u)) {
-        driveUiNavigation(*input, activeP1, elapsed);
+        const bool localGuest = (flags & 64u) != 0;
+        if (localGuest && (!reservedP2 || reservedP2 == 5u)) {
+            const U32 keys=input->p2ArrowMask;
+            if (keys & 2u) activeGuest.buttons |= 1;
+            if (keys & 8u) activeGuest.buttons |= 2;
+            if (keys & 1u) activeGuest.buttons |= 4;
+            if (keys & 4u) activeGuest.buttons |= 8;
+            if (input->p2NumScanMask & (1u << 5)) activeGuest.buttons |= 0x1000;
+            if (input->p2NumScanMask & (1u << 11)) activeGuest.buttons |= 0x2000;
+        }
+        if (localGuest) {
+            // In gameplay Num5 is Use and Num0 is Jump. The menu maps them
+            // to Accept and Back. Consume the closing press until released.
+            input->armoryHeld = reservedP2 && reservedP2 != 5u
+                ? activeGuest.buttons & 0x7000u
+                : ((activeGuest.buttons & 0x1000u ? 0x4000u : 0u) |
+                   (activeGuest.buttons & 0x2000u ? 0x1000u : 0u));
+            input->keyPresses = 0;
+        }
+        driveUiNavigation(*input,activeGuest,elapsed,localGuest);
+#if MENU_DATA_ADDRESS
+        // The guest sends direct keys in its own stack. Host keys enter the
+        // normal OS event queue after that stack is unbound. Never reuse a
+        // held guest button or its repeat clock for the host.
+        auto* hostNav=reinterpret_cast<U32*>(SPLIT_MENU_OWNER+0x10);
+        if (localGuest && local_menu::owner()==3 && haveP1) {
+            const U32 prev=input->p1MenuPrevNav, repeat=input->p1MenuRepeatMs;
+            const U32 buttons=input->menuPrevButtons;
+            input->p1MenuPrevNav=hostNav[0];
+            input->p1MenuRepeatMs=hostNav[1];
+            input->resumeMenuNav=!hostNav[2];
+            driveUiNavigation(*input,activeP1,elapsed,local_menu::guestPC());
+            hostNav[0]=input->p1MenuPrevNav;
+            hostNav[1]=input->p1MenuRepeatMs;
+            hostNav[2]=1;
+            input->p1MenuPrevNav=prev;
+            input->p1MenuRepeatMs=repeat;
+            input->menuPrevButtons=buttons;
+        } else hostNav[2]=0;
+#endif
+    } else if (focused && uiActive && haveP1 && !suppressJoinPad) {
+        if ((flags&512u) && (activeP1.buttons & ~input->menuPrevButtons & 0x8000u))
+            pushEngineKey('f'); // Friends shortcut in the native frontend
+        if ((flags&2048u) && (activeP1.buttons & ~input->menuPrevButtons & 0x0020u))
+            pushEngineKey('g'); // Native solo summary, Share / Create / Select
+        bool direct=false;
+#if MENU_DATA_ADDRESS
+        direct=(local_menu::owner()&1) && local_menu::guestPC();
+#endif
+        driveUiNavigation(*input, activeP1, elapsed,direct);
     } else if (!uiActive || (focused && !haveP1)) {
         input->p1MenuPrevNav = 0u;
         input->resumeMenuNav = 0u;
     }
-    const U32 packed = (connected & 0xFFu) | ((confirm & 0xFFu) << 8) | ((back & 0xFFu) << 16);
+    // On the registration screen A/B/X/Y act directly, independent of
+    // mouse focus. Do not let the host's A also claim the empty seat.
+    U32 registration=0;
+    if ((flags&128u) && focused && uiActive && haveP1) {
+        if (activeP1.buttons&0x0020u) registration|=64;  // View / Back
+        if (activeP1.buttons&0x8000u) registration|=128; // Y, offline help
+    }
+    if (suppressJoinPad && focused && uiActive) {
+        if (haveP1) {
+            const U32 bit=input->p1PadSlot<=4 ? input->p1PadSlot-1 : input->p1PadSlot-2;
+            // An active controller that opened registration owns the host.
+            // A keyboard/mouse host can instead offer the same pad to J2.
+            if (bit<8 && ((flags&1024u) || p2AdmittedPad || (connected & (connected-1)))) confirm &= ~(1u<<bit);
+            registration=(activeP1.buttons>>12)&15u;
+            if (activeP1.buttons&0x10) registration|=1;
+        }
+        if (activeGuest.buttons&0x4000) registration|=16;
+        if (activeGuest.buttons&0x8000) registration|=32;
+    }
+    const U32 packed = (connected & 0xFFu) | ((confirm & 0xFFu) << 8) |
+                       ((back & 0xFFu) << 16) | (registration<<24);
     input->menuLastResult = packed;
     return packed;
+}
+
+void requestGuestPause(GuestInput& input,U32 slot) {
+    if (input.guestPauseSlot && (input.guestPauseVisible ||
+        nowTicks(input)-input.guestPauseRequestedAt<1000u)) return;
+    input.guestPauseSlot=slot;
+    input.guestPauseRequestedAt=nowTicks(input);
+    pushEngineKey(0x1Bu);
 }
 
 bool shouldSwallowP2Key(U32 vk, U32 lParam, GuestInput* input, U32 admittedPad, bool isKeyDown) {
@@ -948,16 +1252,40 @@ bool shouldSwallowP2Key(U32 vk, U32 lParam, GuestInput* input, U32 admittedPad, 
                                (admittedPad >= 6u && admittedPad <= 9u) ||
                                (input && input->padSlot != 0u && admittedPad != 5u);
     if (p2UsesGamepad || !input) return false;
+#if MENU_DATA_ADDRESS
+    if (admittedPad==5 && local_menu::guestPC()) {
+        if (vk==0x1b && isKeyDown && !(lParam&0x40000000u) && !local_menu::owner()) {
+            input->guestPauseSlot=5;
+            input->guestPauseRequestedAt=nowTicks(*input);
+        }
+        return false; // all keys, including arrows, belong to the PC binding table
+    }
+#endif
     const U32 sc = (lParam >> 16) & 0xFFu;
     const bool ext = (lParam & 0x01000000u) != 0;
+    // The WndProc filter runs only during local two-player gameplay.
+    // Normal Enter and all keys in the global pause UI remain native.
+    if (vk==0x0d && ext && sc==0x1c && !local_menu::owner()) {
+        if (isKeyDown && !(lParam&0x40000000u)) requestGuestPause(*input,5u);
+        return true;
+    }
     const bool keypad = !ext && ((sc >= 0x47u && sc <= 0x53u) || sc == 0x37u);
+    // The shared keyboard has no native binding table for J2. Latch a
+    // short keypad-divide press until the next command, like D-pad up.
+    if (vk==0x6fu && ext && sc==0x35u) {
+        if (!isKeyDown) input->p2NumScanMask&=~0x4000u;
+        else if (!(lParam&0x40000000u) && !(local_menu::owner()&2))
+            input->p2NumScanMask|=0xc000u;
+        return true;
+    }
     const bool arrow = ext && vk >= 0x25u && vk <= 0x28u;
     if (keypad || arrow) {
         U32& mask = arrow ? input->p2ArrowMask : input->p2NumScanMask;
         const U32 bit = arrow ? vk - 0x25u : (sc == 0x37u ? 13u : sc - 0x47u);
-        if (isKeyDown && !arrow && !(mask & (1u << bit))) {
+        if (isKeyDown && !arrow && !(local_menu::owner()&2) && !(mask & (1u << bit))) {
             if (sc == 0x53u) input->keyPresses |= 1u;
             if (sc == 0x4cu) input->keyPresses |= 0x20u;
+            if (sc == 0x4au) input->p2NumScanMask |= keypadCycleEdge;
         }
         if (isKeyDown) mask |= 1u << bit;
         else mask &= ~(1u << bit);
@@ -993,18 +1321,27 @@ U32 build_guest_input(Command* command, float* viewAngles, const float* deltaAng
             return shouldSwallowP2Key(vk, lParam, input, admittedPad, isKeyDown) ? 1u : 0u;
         }
         if (flags & 0x20000000u) {
+            if ((flags&2u) && !local_menu::owner()) feedback::stop();
             return handleMenuGamepad(input, admittedPad, flags & 0x0FFFFFFFu);
         }
         handleP1Gamepad(command, viewAngles, deltaAngles, input, admittedPad, elapsed, flags, serverWeapons);
+#if MENU_DATA_ADDRESS
+        if (input) feedback::sample(*input,0,input->hostCommandOwner,
+            local_menu::blocksInput(0,flags&2u) || !input->hostCommandOwner);
+#endif
         return 0u;
     }
 
     const bool synthetic = (flags & 1u) != 0;
-    const bool uiOpen = (flags & 2u) != 0;
-    const bool menuPresent = (flags & 4u) != 0;
+    const bool uiOpen = local_menu::blocksInput(1, (flags & 2u) != 0);
+    // A shop is still a live two-player match. Never release the controller
+    // admitted at the lobby when either player visits a station.
+    const bool menuPresent = (flags & 4u) != 0 && !local_menu::owner();
 
     if (!synthetic && uiOpen) {
-        clearGuestKeys(*input);
+        feedback::sample(*input,1,0,true);
+        if (local_menu::owner()&2) input->keyPresses = 0;
+        else clearGuestKeys(*input);
         input->source = 0;
         resetPadGestures(input->prevButtons, input->stanceHoldMs,
                          input->targetWeapon, input->switchHoldMs);
@@ -1020,8 +1357,11 @@ U32 build_guest_input(Command* command, float* viewAngles, const float* deltaAng
     selectGuestLoadout(*command, serverWeapons);
     PadState pad{};
     sampleP2Input(*input, pad, admittedPad, command->time, synthetic, menuPresent);
+    input->armoryHeld &= pad.buttons;
+    pad.buttons &= ~input->armoryHeld;
     const U32 owner = input->source == 1u ? input->padSlot :
                       input->source == 2u ? 5u : input->source == 3u ? 10u : 0u;
+    feedback::sample(*input,1,owner,synthetic);
     if (input->guestPauseVisible ||
         (input->guestPauseSlot && nowTicks(*input)-input->guestPauseRequestedAt >= 1000u)) {
         input->guestPauseSlot = 0;
@@ -1031,9 +1371,7 @@ U32 build_guest_input(Command* command, float* viewAngles, const float* deltaAng
     const U32 startSlot = input->source == 1u && (pad.buttons & 0x0010u) ? owner : 0;
     // A Start press used to admit a controller belongs to the join screen.
     if (startSlot && startSlot != input->guestStartDown && owner == input->guestCommandOwner) {
-        input->guestPauseSlot = owner;
-        input->guestPauseRequestedAt = nowTicks(*input);
-        pushEngineKey(0x1Bu);
+        requestGuestPause(*input,owner);
     }
     input->guestStartDown = startSlot;
     if (owner != input->guestCommandOwner) {
@@ -1042,6 +1380,19 @@ U32 build_guest_input(Command* command, float* viewAngles, const float* deltaAng
         input->stance = 0;
         input->guestCommandOwner = owner;
     }
+#if MENU_DATA_ADDRESS
+    if (owner==5 && local_menu::guestPC()) {
+        clearGuestKeys(*input);
+        pad={};
+        auto& pc=local_menu::desktop();
+        const U32 wheel=pc.cycle;
+        pc.cycle=0;
+        applyPadToCommand(command,viewAngles,deltaAngles,pad,elapsed,serverWeapons,
+            input->prevButtons,input->stance,input->stanceHoldMs,input->targetWeapon,input->switchHoldMs,false,wheel);
+        applyDesktop(*command,viewAngles,deltaAngles);
+        return 0;
+    }
+#endif
     if (owner == 5u) {
         command->buttons |= input->keyPresses | input->rightCtrlDown;
         input->keyPresses = 0;
