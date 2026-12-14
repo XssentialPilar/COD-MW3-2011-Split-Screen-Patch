@@ -20,7 +20,7 @@ INST_DIR = Path(__file__).resolve().parent
 OUTPUT_EXE = ROOT / "MW3_Native_SplitScreen_Setup.exe"
 STOCK_SHA256 = "91948eeeab3338f8855f8d03d26f9f0e934cbcd7f21d26b80211ed4c7d650397"
 PAYLOAD_MAGIC = 0x5033574D  # "MW3P"
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 PATCH_SHA256 = "87bbba55db5b3daee4ac8da1748119872767485a4fa60fcacabb687060f2aa08"
 PADS_HASHES = {
     "MW3Pads.dll": "0f8b018553a64b4547ce8aeabc9593588d99a94a5fb667f00685109f6ef2ec6d",
@@ -71,7 +71,8 @@ def components(pads: Path) -> dict[str, bytes]:
     files["pads.ini"] = (ROOT / "pads/pads.ini").read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8")
     files["pads.default.ini"] = files["pads.ini"]
     files["Guia.txt"] = (INST_DIR / "Guia.txt").read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8-sig")
-    files["Mandos.md"] = (ROOT / "pads/README.md").read_text(encoding="utf-8").replace(
+    # Keep the offline runtime guide independent of the repository landing page.
+    files["Mandos.md"] = (ROOT / "pads/CONTROLLERS.md").read_text(encoding="utf-8").replace(
         "../assets/playstation/index.json", "Prompts-HD.zip").encode("utf-8")
     files["KENNEY-LICENSE.txt"] = (ROOT / "assets/playstation/License.txt").read_text(encoding="utf-8").encode("utf-8")
     files["Prompts-HD.zip"] = hd_catalog()
@@ -155,7 +156,7 @@ def verify_xp_pe(exe_path: Path) -> None:
             raise AssertionError(f"Forbidden non-XP / CRT DLL import detected: {dll}")
     info = pe.VS_FIXEDFILEINFO[0]
     assert info.FileVersionMS == info.ProductVersionMS == 0x10002
-    assert info.FileVersionLS == info.ProductVersionLS == 0
+    assert info.FileVersionLS == info.ProductVersionLS == 0x10000
     assert not (info.FileFlags & 2), "Unexpected prerelease flag"
     assert pe.get_overlay_data_start_offset() is None, "Private volume cannot be published"
     assert opt.CheckSum == pe.generate_checksum()
@@ -175,7 +176,10 @@ def main() -> int:
     parser.add_argument("patched", type=Path)
     parser.add_argument("--pads", type=Path, help="Verified x86 modules and SDL3/Opus notices")
     parser.add_argument("--output", type=Path, default=OUTPUT_EXE)
-    parser.add_argument("--personal", type=Path, nargs=3, metavar=("MAIN","EN_BASE","ES_BASE"),
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--text", type=Path, nargs=2, metavar=("EN_BASE", "ES_BASE"),
+                        help="Verified translation directories (default: staging/languages/english and spanish)")
+    inputs.add_argument("--personal", type=Path, nargs=3, metavar=("MAIN","EN_BASE","ES_BASE"),
                         help="Embed both verified local banks and the two private sets of text indexes")
     args = parser.parse_args()
     compiler = shutil.which("i686-w64-mingw32-clang++")
@@ -187,16 +191,25 @@ def main() -> int:
         output = args.output.resolve()
         if output in (args.stock.resolve(), args.patched.resolve()):
             parser.error("Output must be separate from both game files")
+        folders = args.personal[1:] if args.personal else args.text
+        if not folders:
+            folders = [ROOT/"staging"/"languages"/lang for lang in language_bundle.BASES]
+        # Only personal builds can substitute newly generated local translations.
         if args.personal:
-            language_bundle.personal_text(*args.personal[1:])
+            language_bundle.personal_text(*folders)
+        else:
+            for _, base, name, size, _ in language_bundle.text_entries():
+                path = folders[base]/name
+                if not path.is_file() or path.stat().st_size != size:
+                    parser.error(f"Missing or incomplete text input for {language_bundle.BASES[base]}/{name}")
         core = Path(directory)/"core.exe" if args.personal else output
-        build(Path(directory), args.stock, args.patched, core, compiler, windres, pads)
+        build(Path(directory), args.stock, args.patched, core, compiler, windres, pads, folders)
         if args.personal:
-            language_bundle.embed(core, output, *args.personal)
+            language_bundle.embed(core, output, args.personal[0])
     return 0
 
 
-def build(work: Path, stock: Path, patched: Path, output: Path, compiler: str, windres: str, pads: Path) -> None:
+def build(work: Path, stock: Path, patched: Path, output: Path, compiler: str, windres: str, pads: Path, folders) -> None:
     payload_bin = work / "payload.bin"
     res_obj = work / "installer_res.o"
     cpp_obj = work / "installer.o"
@@ -208,7 +221,7 @@ def build(work: Path, stock: Path, patched: Path, output: Path, compiler: str, w
     print("1. Packing and compressing payload...")
     build_payload(payload_bin, stock, patched)
     write_bundle(work, resources, pads)
-    language_bundle.emit(work)
+    language_bundle.emit(work, resources, folders)
 
     print("2. Compiling Win32 resources (manifest + compressed payload)...")
     subprocess.run(

@@ -34,7 +34,7 @@ def previous_build(exe, stock):
     delta = bytearray(zlib.decompress(data[80:], -15))
     for i, b in enumerate(stock.read_bytes()):
         delta[i] ^= b
-    assert sha256(delta).hexdigest() in UPGRADE_FROM
+    assert sha256(delta).hexdigest() in (*UPGRADE_FROM, PATCH_SHA256)
     return delta
 
 
@@ -150,6 +150,7 @@ def test(work, setup, stock, pads, previous):
         version = {
             "6d29620a7338981242724d2088c2323632b0678f96903ca113e5f1571c13db7c": "1.0.0",
             "3712287d5819a54656e55e8721b830af6949242dfbb379eb7116f49a69b97133": "1.1.0",
+            "ac7a1c77f6a14267179203447830d7138d518df30ee58ad5101bea454b71f1e1": "1.2.0",
         }.get(sha256(old.read_bytes()).hexdigest())
         if version:
             live = fixture(f"Full upgrade {i}")

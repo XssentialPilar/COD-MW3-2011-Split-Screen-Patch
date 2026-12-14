@@ -5,7 +5,8 @@ from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 
-from language_bundle import BASES, CATALOG, entries, voice_index, personal_text
+from language_bundle import BASES, CATALOG, entries, personal_text
+from test_light import check_lang
 from test_installer import run, PATCH_SHA256, STOCK_SHA256
 
 
@@ -19,6 +20,8 @@ def verify(core, full, stock, source, en, es):
     with full.open("rb") as src:
         assert src.read(core.stat().st_size) == core.read_bytes()
         for i, kind, name, size, expected in entries():
+            if kind != "banks":
+                continue
             left, found = size, sha256()
             while left:
                 block = src.read(min(1048576, left))
@@ -27,7 +30,7 @@ def verify(core, full, stock, source, en, es):
                 found.update(block)
             assert found.hexdigest() == expected, name
         assert not src.read(1)
-    print("PASS: complete offline installer contains only the verified core and 53 expected files", flush=True)
+    print("PASS: complete offline installer contains only the verified light setup and 25 audio archives", flush=True)
     with TemporaryDirectory() as folder:
         root = Path(folder)
         for i, (lang, game) in enumerate(zip(BASES, (en, es))):
@@ -57,14 +60,14 @@ def verify(core, full, stock, source, en, es):
                 assert not conflict.exists() and not list(test.rglob("*.tmp"))
                 assert digest(test/"iw5sp.exe")==STOCK_SHA256
                 run(core,test,f"/AUDIO={source}")
-                assert (test/"mw3ss_spanish.bin").read_bytes()==voice_index(i)
-                print("PASS: external Spanish audio import, verified voice-only index", flush=True)
+                check_lang(test,lang)
+                print("PASS: external Spanish audio import with the full set of translations", flush=True)
             if i:
                 # Automatic detection must never claim previously present IWDs.
                 for name, _, _ in CATALOG[other]["banks"]:
                     shutil.copyfile(source/name,main/name)
                 run(core,test)
-                assert (test/"mw3ss_english.bin").read_bytes()==voice_index(i)
+                check_lang(test,lang)
                 run(core,test,"/UNINSTALL")
                 assert len(list(main.iterdir()))==25
                 for name, _, expected in CATALOG[other]["banks"]:

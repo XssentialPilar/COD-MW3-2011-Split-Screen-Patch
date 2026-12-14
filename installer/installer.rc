@@ -2,8 +2,8 @@
 101 RCDATA "payload.bin"
 
 1 VERSIONINFO
- FILEVERSION 1,2,0,0
- PRODUCTVERSION 1,2,0,0
+ FILEVERSION 1,2,1,0
+ PRODUCTVERSION 1,2,1,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -16,11 +16,11 @@ BEGIN
   BEGIN
    VALUE "CompanyName", "MW3 Native Split Screen Project\0"
    VALUE "FileDescription", "MW3 Native Split Screen - Local Co-op Setup\0"
-   VALUE "FileVersion", "1.2.0\0"
+   VALUE "FileVersion", "1.2.1\0"
    VALUE "InternalName", "MW3NativeSplitScreenSetup\0"
    VALUE "OriginalFilename", "MW3_Native_SplitScreen_Setup.exe\0"
    VALUE "ProductName", "MW3 Native Split Screen\0"
-   VALUE "ProductVersion", "1.2.0\0"
+   VALUE "ProductVersion", "1.2.1\0"
   END
  END
  BLOCK "VarFileInfo"

@@ -159,7 +159,7 @@ static bool write_all_file(const wchar_t* path, const uint8_t* data, DWORD size)
 }
 
 static bool links_to(const wchar_t* path, const wchar_t* target);
-static const wchar_t alt_link_suffix[] = L" (1.2.0).lnk";
+static const wchar_t alt_link_suffix[] = L" (1.2.1).lnk";
 
 // ============================================================================
 // Shortcut Creation via COM IShellLinkW (XP - Windows 11)
@@ -346,8 +346,8 @@ static bool register_uninstaller(const wchar_t* target_dir, const wchar_t* unins
     wstr_cat(cmd, MAX_PATH * 3, target_dir);
     wstr_cat(cmd, MAX_PATH * 3, L"\"");
 
-    set_sz(L"DisplayName", L"MW3 Native Split Screen 1.2.0");
-    set_sz(L"DisplayVersion", L"1.2.0");
+    set_sz(L"DisplayName", L"MW3 Native Split Screen 1.2.1");
+    set_sz(L"DisplayVersion", L"1.2.1");
     set_sz(L"Publisher", L"MW3 Native Split Screen Project");
     set_sz(L"InstallLocation", target_dir);
     set_sz(L"UninstallString", cmd);

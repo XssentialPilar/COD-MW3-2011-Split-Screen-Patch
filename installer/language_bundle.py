@@ -1,10 +1,13 @@
-"""Pin language payloads by digest. Public builds contain metadata and voice indexes only."""
+"""Embed both text sets in setup. Only the personal volume can carry recorded audio."""
 
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
 import struct
+import zlib
+
+TEXT_RESOURCE = 201
 
 
 CATALOG = json.loads(Path(__file__).with_name("languages.json").read_bytes())
@@ -72,13 +75,41 @@ def personal_text(english, spanish):
             row[1:] = [len(data), sha256(data).hexdigest()]
 
 
-def emit(work):
+def text_entries():
+    """Check the exact filenames, base and count before assigning resource IDs."""
+    expected = {"mw3ss_" + lang + ".bin" for lang in (
+        "english", "spanish", "russian", "french", "german", "italian", "british", "polish",
+        "czech", "chinese", "taiwanese", "japanese", "korean", "thai", "font")}
+    index = TEXT_RESOURCE
+    for base, lang in enumerate(BASES):
+        rows = CATALOG[lang]["text"]
+        if len(rows) != 14 or {row[0] for row in rows} != expected - {"mw3ss_"+lang+".bin"}:
+            raise ValueError(f"Missing or unexpected text files for {lang}")
+        for name, size, digest in rows:
+            yield index, base, name, size, digest
+            index += 1
+
+
+def emit(work, resources, folders):
     def array(buf):
         return "{" + ",".join(map(str, buf)) + "}"
 
     def sha(value):
         return array(bytes.fromhex(value))
 
+    ids = {}
+    with resources.open("a", encoding="ascii") as rc:
+        for resource, base, name, size, digest in text_entries():
+            path = folders[base]/name
+            if path.is_symlink() or path.stat().st_size != size:
+                raise ValueError(f"Unexpected text input for {BASES[base]}/{name}")
+            data = path.read_bytes()
+            if sha256(data).hexdigest() != digest:
+                raise ValueError(f"Unexpected text digest for {BASES[base]}/{name}")
+            ids[base, name] = resource
+            (work/f"{resource}.bin").write_bytes(zlib.compress(data, 9, wbits=-15))
+            rc.write(f'\n{resource} RCDATA "{resource}.bin"\n')
+    print(f"Packed {len(ids)} text and glyph resources for both bases")
     with (work/"media.h").open("w", encoding="ascii") as h:
         h.write("static const uint8_t zone_hash[][32] = {\n")
         for language in BASES:
@@ -89,24 +120,29 @@ def emit(work):
         h.write("};\nstatic const Media media[] = {\n")
         offset = 0
         for i, kind, name, size, digest in entries():
-            h.write(f'{{L"{name}",{i},{int(kind=="banks")},{size},{offset}u,{sha(digest)}}},\n')
-            offset += size
+            resource = ids[i, name] if kind == "text" else 0
+            h.write(f'{{L"{name}",{i},{resource},{size},{offset if not resource else 0}u,{sha(digest)}}},\n')
+            if kind == "banks":
+                offset += size
         if offset >= 0xf0000000:
             raise ValueError("Archive exceeds the installer limit")
         h.write(f"}};\nstatic const DWORD media_size = {offset}u;\n")
 
 
-def embed(core, output, main, english, spanish):
+def embed(core, output, main):
     """Build a personal offline installer from the operator's own verified inputs."""
     if output.exists():
         raise FileExistsError(output)
-    folders = (english, spanish)
+    banks = 0
     output.parent.mkdir(exist_ok=True, parents=True)
     with core.open("rb") as src, output.open("xb") as out:
         try:
             out.write(src.read())
             for i, kind, name, size, digest in entries():
-                path = (main if kind == "banks" else folders[i]) / name
+                if kind != "banks":
+                    continue
+                banks += 1
+                path = main / name
                 if path.is_symlink() or path.stat().st_size != size:
                     raise ValueError(f"Unexpected input size or link for {name}")
                 found = sha256()
@@ -120,4 +156,4 @@ def embed(core, output, main, english, spanish):
             out.close()
             output.unlink()
             raise
-    print(f"Verified both bases and {len(list(entries()))} payloads, {output.stat().st_size:,} bytes")
+    print(f"Verified both bases and {banks} audio archives, {output.stat().st_size:,} bytes")

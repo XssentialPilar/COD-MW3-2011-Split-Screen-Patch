@@ -8,6 +8,7 @@ import zipfile
 import zlib
 
 import pefile
+from language_bundle import text_entries, BASES
 
 from build_installer import PATCH_SHA256, PAYLOAD_MAGIC, STOCK_SHA256, VERSION, components, verify_xp_pe
 
@@ -35,7 +36,15 @@ def package(setup, pads):
             require(len(entry.directory.entries) == 1, "Unexpected language variant")
             data = entry.directory.entries[0].data.struct
             resources[entry.id] = pe.get_data(data.OffsetToData, data.Size)
-    require(sorted(resources) == list(range(101, 102 + len(files))), "Unexpected payload list")
+    texts = list(text_entries())
+    expected = list(range(101, 102 + len(files))) + [row[0] for row in texts]
+    require(len(texts) == 28 and sorted(resources) == expected, "Missing translations or unexpected payload")
+    for number, base, name, size, digest in texts:
+        stream = zlib.decompressobj(-15)
+        data = stream.decompress(resources[number], size + 1)
+        require(stream.eof and not stream.unused_data and len(data)==size and sha256(data).hexdigest()==digest,
+                f"Invalid text or glyph data for {BASES[base]}/{name}")
+    print("Verified 26 text indexes and both matching glyph pages")
     magic, version, _, size, original, target = struct.unpack_from("<4I32s32s", resources[101])
     require((magic, version) == (PAYLOAD_MAGIC, 2), "Unexpected patch format")
     require((original.hex(), target.hex()) == (STOCK_SHA256, PATCH_SHA256), "Wrong game build")

@@ -2,7 +2,7 @@
 
 struct Media {
     const wchar_t* name;
-    int base, audio;
+    int base, resource; // Zero identifies audio in the optional volume.
     DWORD size, offset;
     uint8_t digest[32];
 };
@@ -118,34 +118,33 @@ static bool stage_media(HWND window, const wchar_t* root, const wchar_t* backup,
     if (base<0) return !full && !audio_source[0];
     path_join(main,MAX_PATH,root,L"main");
     if (!plain_folder(main,false)) return false;
-    if (!full && !audio_source[0]) {
-        // Automatic recognition of an existing bilingual installation.
-        for (const auto& item:media) if (item.audio) {
-            path_join(path,MAX_PATH,main,item.name);
-            if (!ordinary(path)) return true;
-        }
-    }
     if (audio_source[0] && (full || !plain_folder(audio_source,false))) return false;
+    // Text always comes from the EXE. The runtime only exposes a voice
+    // language if its sound banks are actually mounted by this game.
+    const bool import_audio = full || audio_source[0];
     int index=0;
     uint8_t prior[32];
     sha256_compute(voice_only[base],96,prior);
     for (const auto& item:media) {
-        if (!item.audio && (!full || item.base!=base)) continue;
-        const wchar_t* dir=item.audio ? main : root;
+        const bool audio = !item.resource;
+        if (audio ? !import_audio : item.base!=base) continue;
+        const wchar_t* dir=audio ? main : root;
         path_join(path,MAX_PATH,dir,item.name);
         post_log(window,item.name);
-        post_prog(window,56+(++index*17)/39);
-        bool exists = file_exists(path);
-        if (exists) {
+        post_prog(window,56+(++index*17)/(import_audio ? 39 : 14));
+        if (file_exists(path)) {
             if (!ordinary(path)) return false;
             if (matches(path,item.digest)) continue;
-            if (!full && !audio_source[0]) return true;
-            if (item.audio || lstrcmpiW(item.name,voice_names[base]) ||
+            // Upgrade only the 96-byte voice-only index installed by 1.2.0.
+            // Leave unknown translations, edits and original archives alone.
+            if (audio || lstrcmpiW(item.name,voice_names[base]) ||
                 !owned(backup,item.name,prior) || !matches(path,prior)) return false;
         }
         Change& file=changes[n++];
         if (!file.prepare(dir,item.name)) return false;
-        if (full) {
+        if (!audio) {
+            if (!unpack(item,file)) return false;
+        } else if (full) {
             if (!stream_part(self,core+item.offset,item.size,file.staged,item.digest)) return false;
         } else {
             if (item.base==base || !audio_source[0]) return false;
@@ -153,20 +152,6 @@ static bool stage_media(HWND window, const wchar_t* root, const wchar_t* backup,
             if (!ordinary(source) || !CopyFileW(source,file.staged,FALSE) || !matches(file.staged,item.digest)) return false;
         }
         if (!receipt(backup,item.name,item.digest,changes,n)) return false;
-    }
-    if (!full) {
-        path_join(path,MAX_PATH,root,voice_names[base]);
-        if (file_exists(path)) {
-            if (!ordinary(path)) return false;
-            if (matches(path,prior) || !audio_source[0]) return true;
-            for (const auto& item:media)
-                if (!item.audio && item.base==base && !lstrcmpiW(item.name,voice_names[base]))
-                    return matches(path,item.digest);
-            return false;
-        }
-        Change& file=changes[n++];
-        if (!file.prepare(root,voice_names[base]) || !file.write(voice_only[base],96,prior) ||
-            !receipt(backup,voice_names[base],prior,changes,n)) return false;
     }
     return true;
 }
@@ -184,8 +169,8 @@ static bool remove_media(const wchar_t* root,const wchar_t* backup) {
     wchar_t main[MAX_PATH];
     path_join(main,MAX_PATH,root,L"main");
     for (const auto& item:media) {
-        if (item.audio && !plain_folder(main,false)) continue;
-        if (!remove_owned(item.audio ? main : root,backup,item.name,item.digest)) return false;
+        if (!item.resource && !plain_folder(main,false)) continue;
+        if (!remove_owned(item.resource ? root : main,backup,item.name,item.digest)) return false;
     }
     for (int i=0;i<2;i++) {
         uint8_t digest[32];

@@ -12,11 +12,19 @@ The mod includes 14 interface variants. They cover English (US and UK), Spanish,
 * Text lookups use the key and original value together. Cached movie captions use a complete cue match before wrapping. Unknown or ambiguous strings retain the source wording. The mod leaves the original localization files and the separate multiplayer executable untouched.
 * Settings live in `players2/mw3ss_profiles/languages.cfg`. The client reads older preferences and falls back per channel when a previously selected language is missing. A star means the change applies only to the current session.
 
-## Import voices in the public installer
+## Light installer 1.2.1
 
-On the game folder page, select the target installation first. Choose the other language’s **main** folder in the optional voice field. You can leave it empty if you have both sets installed or only want the core mod. Setup validates the base language, the SP zone and the archive hashes before offering the alternative. It checks 12 English and 13 Spanish files, including the small placeholder archives. For an explicit import, a conflict or incomplete set stops installation before the executable is changed. The source installation is read only.
+The EXE and the installer inside the ZIP carry the same game patch, translations, subtitles and glyph pages. Setup checks the base language and the SP zone before selecting the matching set. On a verified English or Spanish installation, it writes 13 alternate indexes and one glyph page to the game folder. The base game provides the remaining language. Other base languages have no matching text set in this release.
 
-When both sets are verified, setup can create a voice-only index. It leaves matching existing assets alone. On removal it uses file receipts and hashes to preserve originals and later edits. The public package contains the translated mod menu catalogue and the importer. The original voices, game text tables and glyph pages are local inputs.
+Leave the optional voice field empty to preserve installed sound files. The game checks mounted archives before showing the second voice option. To import English or Spanish audio from another local installation, select its **main** folder. An explicit import checks the original archives and stops on a missing or conflicting file. Text installation by itself requires no voice archives.
+
+Running setup over 1.2.0 installs the missing translations. A verified voice-only index created by that installer can be replaced in place. Move conflicting custom indexes to a safe folder before updating. On removal, setup checks its receipts and file hashes to preserve original files and later edits.
+
+## Packing the light installer
+
+The two approved sets live in separate build directories named after the **base** language. The default locations are `staging/languages/english` and `staging/languages/spanish`. To use other locations, pass `--text EN_BASE ES_BASE` to the [installer builder](BUILD.md). Setup embeds compressed text resources 201 through 228. The packager inflates each one and compares its length and SHA-256 with [the manifest](../installer/languages.json). The build fails if a required input is missing. Keep the generated binary files out of source control.
+
+The [light installer tests](../installer/test_light.py) exercise both downloads in temporary folders. Add `--previous PATH_TO_1_2_0_SETUP` to test the upgrade from the original light package. The following preparation steps are for maintainers creating new translation sets.
 
 ## Prepare local files
 
@@ -59,12 +67,12 @@ $personal = ".\dist\personal\Offline_EN_ES.exe"
 python .\installer\build_installer.py $stock .\staging\iw5sp.exe --personal $audio $en $es --output $personal
 ```
 
-Setup selects the text for the detected base, reads the audio in bounded blocks and keeps the uninstaller small. It checks all destination files before committing the patch. Existing archives must match. For a different text revision, move the previous private indexes and font page to a safe folder first. The installer preserves profiles and game saves.
+Setup selects the text for the detected base and reads the audio in bounded blocks. The local uninstaller contains the light executable. It checks all destination files before committing the patch. Existing archives must match. For a different text revision, move the previous private indexes and font page to a safe folder first. The installer preserves profiles and game saves.
 
-The private test uses the public core when its language manifest matches the chosen build. For custom translations, extract the corresponding core up to the end of the last PE section. The test runs the installer inside disposable folders with local shortcuts and no registry changes.
+The personal build appends only the 25 audio archives to the light installer. Both variants use the same embedded text resources. The private test uses the light executable when the language sets match. For custom translations, extract the corresponding core up to the end of the last PE section. The test runs the installer inside disposable folders with local shortcuts and no registry changes.
 
 ```powershell
 python .\installer\test_media.py .\MW3_Native_SplitScreen_Setup.exe $personal $stock $audio "PATH_TO_ENGLISH_GAME" "PATH_TO_SPANISH_GAME" --text $en $es
 ```
 
-The release packager rejects appended volumes. Keep personal installers, generated translations, local fonts, audio and caches out of Git and public releases.
+The release packager rejects appended volumes. Only the light installer, its ZIP and the checksums go in the public release. Keep personal installers with audio, raw game files, loose indexes, font sources and caches out of Git and release uploads.

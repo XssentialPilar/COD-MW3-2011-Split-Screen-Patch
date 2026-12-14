@@ -1,10 +1,12 @@
-# Build and verify 1.2.0
+# Build and verify the 1.2.1 installer
 
 ## Prerequisites
 - Windows, CMake and Ninja. The release toolchain uses LLVM-MinGW UCRT 20261020 (Clang 23.1.4), CMake 4.4.4 and Python 3.12.
 - Python 3.11+ with `pefile` for building and `unicorn` for x86 regression tests (`pip install pefile unicorn`)
 - [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw) (`i686-w64-mingw32-clang++`, `i686-w64-mingw32-windres`, `ld.lld`) on `PATH`
 - A clean copy of stock `iw5sp.exe` matching the [verified hash](../README.md#file-verification). Keep the original read-only.
+
+- For the light installer, put the two approved translation sets under `staging/languages/english` and `staging/languages/spanish`. Each folder must contain 13 alternate text indexes and its matching glyph page. These files stay out of Git. No voice archives are required. See [language packaging](LANGUAGES.md#packing-the-light-installer).
 
 ## 1. Run Stock Inspection & Command Unit Tests
 ```powershell
@@ -38,9 +40,10 @@ python .\tests\test_split_runtime.py .\staging\iw5sp.exe
 python .\installer\build_installer.py $stock .\staging\iw5sp.exe
 python .\installer\test_installer.py .\MW3_Native_SplitScreen_Setup.exe $stock .\staging\mw3-pads
 python .\installer\package_release.py .\MW3_Native_SplitScreen_Setup.exe .\staging\mw3-pads
+python .\installer\test_light.py .\MW3_Native_SplitScreen_Setup.exe $stock .\staging\mw3-pads "PATH_TO_ENGLISH_GAME" "PATH_TO_SPANISH_GAME"
 ```
 
-The release builder pins the verified game and module hashes. A different compiler or edited source can produce a different binary. Review and test such builds before updating the release hashes. The installer tests use temporary folders and avoid desktop shortcuts and Windows registration. Pass earlier setup files after the pads directory to test upgrades from those builds.
+The 1.2.1 packaging fix keeps the verified 1.2.0 runtime. The release builder pins the game, module and translation hashes. A different compiler or edited source can produce a different binary. Review and test such builds before updating the release hashes. The installer tests use temporary folders and avoid desktop shortcuts and Windows registration. Pass earlier setup files after the pads directory to test upgrades from those builds.
 
 ## 4. Run the profile and rendering checks
 
@@ -64,6 +67,6 @@ See the [language setup and offline build guide](LANGUAGES.md) for local media p
 ## Release boundaries
 
 - Build from the current source and an original game file. A previous installer is only an optional upgrade fixture for the test suite.
-- The setup builder verifies both controller atlases and pins the finished game and module hashes. It writes a compressed delta plus the explicitly selected runtime components.
-- The package builder checks the installer resources against the component list and compares every ZIP member to its input. Distribute the setup, versioned ZIP and SHA256SUMS.txt. Keep development builds and game files out of the downloads.
+- The setup builder verifies both controller atlases and pins the finished game and module hashes. It writes a compressed delta, the runtime components and all 28 compressed language resources.
+- The package builder validates both text sets against the release manifest, checks the installer resources against the component list and compares every ZIP member to its input. Distribute the setup, versioned ZIP and SHA256SUMS.txt. Keep development builds and game files out of the downloads.
 - Use [the player context map](PLAYER_CONTEXTS.md) for engine ownership and timing details.

@@ -1,8 +1,10 @@
-# MW3 Native Split Screen · 1.2.0
+# MW3 Native Split Screen · 1.2.1
 
 Play *Call of Duty: Modern Warfare 3* (2011) with a second player on one Windows PC. Both players share a match, with separate cameras, controls, HUDs and Survival balances.
 
-**[Download the Windows installer](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.2.0/MW3_Native_SplitScreen_Setup.exe)** · [Offline ZIP](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.2.0/MW3_Native_SplitScreen_1.2.0.zip) · [SHA-256 checksums](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.2.0/SHA256SUMS.txt) · [Release notes](docs/releases/v1.2.0.md)
+**[Download the light installer for Windows](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.2.1/MW3_Native_SplitScreen_Setup.exe)** · [Offline ZIP](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.2.1/MW3_Native_SplitScreen_1.2.1.zip) · [SHA-256 checksums](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.2.1/SHA256SUMS.txt) · [Release notes](docs/releases/v1.2.1.md)
+
+**Already on 1.2.0?** Run setup again to install the missing interface and subtitle translations. Leave the optional voice field empty to keep your current audio. Both downloads include the same patch and text resources.
 
 ![Player 1 sees the teammate by the café while Player 2 looks across the Resistance courtyard](docs/images/resistance-team-graded.png)
 
@@ -14,11 +16,13 @@ Play *Call of Duty: Modern Warfare 3* (2011) with a second player on one Windows
 2. Run **MW3_Native_SplitScreen_Setup.exe** and select the folder containing `iw5sp.exe`, `main` and `zone`. The ZIP contains the same installer plus English guides and license notices. Choose either download.
 3. Open **Special Ops → Split Screen** with Player 1's device. Join with **Tab**, **A** or **Cross** on the second device. Choose a profile before continuing to the mode and map. The direct Resistance shortcut skips sign-in.
 
-You can install over v1.0.0 or v1.1.0 with a valid original backup. Setup applies the new patch to the verified original and checks the result. It preserves profiles, saves and an existing `mw3-pads/pads.ini`. If setup rejects the executable or backup, verify the original game files before retrying.
+You can install over v1.0.0, v1.1.0 or v1.2.0 with a valid original backup. Setup applies the new patch to the verified original and checks the result. It preserves profiles, saves and an existing `mw3-pads/pads.ini`. If setup rejects the executable or backup, verify the original game files before retrying.
 
 **To remove the mod**, close MW3 and run `MW3_SplitScreen_Uninstall.exe` from the game folder or use the Windows uninstall entry. Without an installed uninstaller, use the [setup command](#installer-commands). Restoration requires the verified backup.
 
-## What's new in 1.2.0
+## What's fixed in 1.2.1
+
+The previous light installer could leave out translations when you skipped the voice import. Setup now detects a verified English or Spanish base and installs 13 alternate text indexes and the matching font page automatically. Your base language brings the total to **14 interface and subtitle variants**. The split-screen runtime and controller module are unchanged from 1.2.0.
 
 ### Choose menus, voices and subtitles separately
 
@@ -28,15 +32,15 @@ Open **Options → Languages** in the SP main menu or during play. Change the in
 | --- | --- |
 | ![Options showing the three language settings in Japanese](docs/images/languages-ja.png) | ![A translated subtitle during Black Tuesday](docs/images/gameplay-ru.png) |
 
-*These captures use locally prepared text packs. (MT) marks machine-translated game text.*
+*In-game examples. Languages marked (MT) use machine-translated game text that may need review. The Spanish audio in the example comes from the local game files.*
 
 | What you want | What you need |
 | --- | --- |
 | Localized mod menus | The patch includes 112 entries in 14 language variants. The active interface and its font determine what you see. |
 | English and Spanish dialogue | A supported English or Spanish installation and the other language's original archives. Choose its **main** folder in the optional voice field. Leave it empty if both sets are present. |
-| Other interface and caption choices | [Prepare matching local indexes and fonts](docs/LANGUAGES.md). Reopen the game after adding files. Use the normal subtitle switch to turn captions on. |
+| Interface and subtitle translations | Setup includes the [text and fonts for both supported bases](docs/LANGUAGES.md). Start the game after installation and turn on subtitles with the usual subtitle switch. |
 
-The public installer imports recordings from your own game files. It includes no original MW3 recordings or private text packs. Switching voices affects new dialogue. Audio already playing, cached sounds and movie soundtracks can remain in their original language.
+Neither download contains voice recordings. The extra voice selector appears only when the game can access a second supported set of dialogue files. Switching voices affects new dialogue. Audio already playing, cached sounds and movie soundtracks can remain in their original language.
 
 ### Choose either controller for either player
 
@@ -99,11 +103,11 @@ Choose **Campaign → Split Screen → Black Tuesday**. This preview checks the 
 
 **Sign-in and pause.** Backspace leaves the P2 slot. F3 opens storage when available. X and Y on the keyboard open host options. G or F1 opens the operation summary where available. Start, Options or Esc pauses. Shared-keyboard P2 uses number pad Enter. The pause screen shows the rank and XP of the player who opened it.
 
-**Shared keyboard.** Use number pad 8 / 2 / 4 / 6 to move and the arrow keys to look. Number pad 5 interacts, 0 jumps, 1 changes stance and divide readies up. In a shop, use arrows to navigate, 5 to select and 0 to go back. See the [full control list](installer/Guia.txt), [controller guide](pads/README.md) and [PlayStation prompts](assets/playstation/README.md).
+**Shared keyboard.** Use number pad 8 / 2 / 4 / 6 to move and the arrow keys to look. Number pad 5 interacts, 0 jumps, 1 changes stance and divide readies up. In a shop, use arrows to navigate, 5 to select and 0 to go back. See the [full control list](installer/Guia.txt), [controller guide](pads/CONTROLLERS.md) and [PlayStation prompts](assets/playstation/README.md).
 
 ## Package and compatibility
 
-- The offline installer includes the game patch, both controller atlases, MW3Pads with Opus, SDL3, default settings, documentation and notices. `mw3-pads/Prompts-HD.zip` has 99 Xbox and 136 PlayStation icons. Leave it packed. Runtime textures are embedded.
+- The light installer includes the game patch, interface and subtitle translations, font pages, both controller atlases, MW3Pads with Opus, SDL3, default settings, documentation and notices. `mw3-pads/Prompts-HD.zip` has 99 Xbox and 136 PlayStation icons. Leave it packed. Runtime textures are embedded.
 - The Windows setup wizard defaults to English and offers 12 languages. In-game language choices are independent of the wizard. The installer supports one original SP executable hash and recognized upgrades that retain that original backup.
 - Back up all of `players2` when moving profiles. Under `mw3ss_profiles`, `.j2` files hold P2 progress, `.j2ui` stores identity choices and `sticks.cfg` stores sensitivity. `languages.cfg` stores language choices. Keep account data and device logs private.
 - Online play and `iw5mp.exe` are outside the patch. Concurrent purchases on real hardware, additional maps and advanced DualSense and Edge Bluetooth audio and haptics still need verification.
@@ -114,8 +118,8 @@ Choose **Campaign → Split Screen → Black Tuesday**. This preview checks the 
 | --- | --- |
 | Original `iw5sp.exe` | `91948eeeab3338f8855f8d03d26f9f0e934cbcd7f21d26b80211ed4c7d650397` |
 | Patched `iw5sp.exe` | `87bbba55db5b3daee4ac8da1748119872767485a4fa60fcacabb687060f2aa08` |
-| Windows setup | `ac7a1c77f6a14267179203447830d7138d518df30ee58ad5101bea454b71f1e1` |
-| Offline ZIP | `d19cb660c76a8fce6b4a0c1cef4afd51a0d9f8b44dc53dd6ac6b720e9ee5a75d` |
+| Windows setup | `488f06a78adabd3064122c52ddfaad6c39d5068a245c2ede39bc483dab34b35f` |
+| Offline ZIP | `c8986b6145e73f90136ca24035c68d0326bdb0c548ad5e4377bd70d10a69c608` |
 
 Check a download with `Get-FileHash -Algorithm SHA256 .\MW3_Native_SplitScreen_Setup.exe` in PowerShell.
 
