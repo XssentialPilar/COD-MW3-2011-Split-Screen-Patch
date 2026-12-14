@@ -135,6 +135,40 @@ specops_join_frame:
     jmp split_compass_pic
 .org 0x280, 0xcc
     jmp split_stance_alpha
+.org 0x290, 0xcc
+    jmp split_translate
+.org 0x2a0, 0xcc
+    # Both stock file searches keep the normalized path at caller ESP+0x14.
+    push ecx
+    push edx
+    lea eax, [esp+0x20]
+    push eax
+    call split_voice_language
+    add esp, 4
+    pop edx
+    pop ecx
+    ret
+.org 0x2c0, 0xcc
+    jmp split_read_pair
+.org 0x2d0, 0xcc
+    jmp split_measure_glyph
+.org 0x2e0, 0xcc
+    # Second argument of the native wrapped text call, before measuring.
+    push dword ptr [esp+8]
+    call split_cached_caption
+    add esp, 4
+    mov [esp+8], eax
+    mov eax, 0x54c240
+    jmp eax
+.org 0x300, 0xcc
+    # Complete the engine copy from the message ring before choosing a font.
+    push dword ptr [esp+4]
+    mov edx, 0x6826d0
+    call edx
+    mov [esp], ebx
+    call split_message_font
+    add esp, 4
+    ret
 #endif
 
 .section .rodata,"a"

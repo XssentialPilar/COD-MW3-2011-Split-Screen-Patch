@@ -92,11 +92,11 @@ bool commit(MenuStorage& s) {
 void labels(MenuStorage& s) {
     auto& p=panel();
     const auto choice=index(s,p.draft.id);
-    const char* name=choice ? s.profDb.entries[choice-1].name : "GUEST 2";
-    appendText(appendText(s.guestChoiceText,p.locked ? "Use once - " : "Use profile - "),name);
-    appendText(appendText(p.aliasText,"Name and soldier - "),p.draft.name[0] ? p.draft.name : name);
-    appendText(p.saveHint,!choice ? "Guest progress is temporary" :
-        p.locked ? "Name and soldier for this session only" : "P2 saves progress separately");
+    const char* name=choice ? s.profDb.entries[choice-1].name : tr("GUEST 2");
+    appendText(appendText(s.guestChoiceText,p.locked ? tr("Use once - ") : tr("Use profile - ")),name);
+    appendText(appendText(p.aliasText,tr("Name and soldier - ")),p.draft.name[0] ? p.draft.name : name);
+    appendText(p.saveHint,!choice ? tr("Guest progress is temporary") :
+        p.locked ? tr("Name and soldier for this session only") : tr("P2 saves progress separately"));
     auto** items=field<Byte**>(s.guestSelect,menuItems);
     for (U32 i=11;i<16;i+=2) field<Rect>(items[i],0xa4)={};
     field<Rect>(items[16],0xa4)={};
@@ -113,16 +113,16 @@ void choose(MenuStorage& s,bool next) {
 }
 void caption() {
     auto& p=panel();
-    appendText(appendText(p.caption,"Accept - "),*p.input ? p.input : "Profile name");
-    appendText(p.bodyText,p.inputBody ? "Soldier - Delta Bravo" : "Soldier - Delta Alpha");
+    appendText(appendText(p.caption,tr("Accept - ")),*p.input ? p.input : tr("Profile name"));
+    appendText(p.bodyText,p.inputBody ? tr("Soldier - Delta Bravo") : tr("Soldier - Delta Alpha"));
     char symbol[]={alphabet[p.letter],0};
     if (reinterpret_cast<const MenuStorage*>(MENU_DATA_ADDRESS)->joinedPad==5)
-        appendText(p.hint,"A-Z  0-9   Backspace to delete");
+        appendText(p.hint,tr("A-Z  0-9   Backspace to delete"));
     else {
         const auto slot=reinterpret_cast<const MenuStorage*>(MENU_DATA_ADDRESS)->joinedPad;
         const auto family=pad_icons::family(pad_icons::mask(slot));
         appendText(appendText(appendText(p.hint,"< "),symbol),family>=pad_icons::ds3 ?
-            " >   Square add   Triangle delete" : " >   X add   Y delete");
+            tr(" >   Square add   Triangle delete") : tr(" >   X add   Y delete"));
     }
     auto** items=field<Byte**>(p.editor,menuItems);
     field<Rect>(items[11],0xa4)={};

@@ -54,6 +54,8 @@ enum {
     ID_EDIT_PATH = 1020,
     ID_BTN_BROWSE = 1021,
     ID_BTN_ADMIN = 1022,
+    ID_AUDIO_PATH = 1023,
+    ID_AUDIO_BROWSE = 1024,
     ID_OPT_REPLACE_EXE = 1030,
     ID_OPT_ADD_ASSETS = 1031,
     ID_OPT_SC_GAME = 1032,
@@ -157,7 +159,7 @@ static bool write_all_file(const wchar_t* path, const uint8_t* data, DWORD size)
 }
 
 static bool links_to(const wchar_t* path, const wchar_t* target);
-static const wchar_t alt_link_suffix[] = L" (1.1.0).lnk";
+static const wchar_t alt_link_suffix[] = L" (1.2.0).lnk";
 
 // ============================================================================
 // Shortcut Creation via COM IShellLinkW (XP - Windows 11)
@@ -295,6 +297,7 @@ struct AppState {
     // Page 0
     HWND hLblLang, hComboLang, hLblWelHead, hLblWelBody, hBoxRelease, hLblReleaseBody;
     // Page 1
+    HWND hAudioLabel, hAudioPath, hAudioBrowse;
     HWND hLblDirHead, hLblDirDesc, hLblDir, hEditPath, hBtnBrowse, hLblDirStatus, hBtnAdmin;
     // Page 2
     HWND hLblOptHead, hLblOptDesc, hOptExe, hOptAssets, hOptScGame, hOptScDesk, hOptUninst, hLblOptNote;
@@ -343,8 +346,8 @@ static bool register_uninstaller(const wchar_t* target_dir, const wchar_t* unins
     wstr_cat(cmd, MAX_PATH * 3, target_dir);
     wstr_cat(cmd, MAX_PATH * 3, L"\"");
 
-    set_sz(L"DisplayName", L"MW3 Native Split Screen 1.1.0");
-    set_sz(L"DisplayVersion", L"1.1.0");
+    set_sz(L"DisplayName", L"MW3 Native Split Screen 1.2.0");
+    set_sz(L"DisplayVersion", L"1.2.0");
     set_sz(L"Publisher", L"MW3 Native Split Screen Project");
     set_sz(L"InstallLocation", target_dir);
     set_sz(L"UninstallString", cmd);
@@ -382,6 +385,8 @@ static bool read_stock(const wchar_t* path, uint8_t* buffer, const PayloadHeader
 }
 
 #include "bundle.hpp"
+static bool has_volume;
+#include "audio_labels.hpp"
 
 static bool perform_install(HWND hWnd, const wchar_t* target_dir, bool restore_assets,
                             bool sc_game, bool sc_desktop, bool reg_uninst, bool local = false) {
@@ -531,6 +536,8 @@ static void apply_language_texts() {
     SetWindowTextW(g_app.hLblDirDesc, tr.folder_desc);
     SetWindowTextW(g_app.hLblDir, tr.lbl_folder);
     SetWindowTextW(g_app.hBtnBrowse, tr.btn_browse);
+    SetWindowTextW(g_app.hAudioLabel, audio_caption());
+    SetWindowTextW(g_app.hAudioBrowse, tr.btn_browse);
     SetWindowTextW(g_app.hBtnAdmin, tr.btn_admin);
     update_folder_status();
 
@@ -574,6 +581,9 @@ static void switch_page(int p) {
     show_ctrl(g_app.hLblDir, p == 1);
     show_ctrl(g_app.hEditPath, p == 1);
     show_ctrl(g_app.hBtnBrowse, p == 1);
+    show_ctrl(g_app.hAudioLabel, p == 1);
+    show_ctrl(g_app.hAudioPath, p == 1 && !has_volume);
+    show_ctrl(g_app.hAudioBrowse, p == 1 && !has_volume);
     show_ctrl(g_app.hLblDirStatus, p == 1);
     show_ctrl(g_app.hBtnAdmin, false);
     // Page 2
@@ -621,25 +631,37 @@ static void relaunch_as_admin() {
         wstr_cat(args, MAX_PATH * 3, g_app.target_dir);
         wstr_cat(args, MAX_PATH * 3, L"\"");
     }
+    if (audio_source[0]) {
+        if (!plain_folder(audio_source, false)) return;
+        wstr_cat(args, MAX_PATH * 3, L" /AUDIO=\"");
+        wstr_cat(args, MAX_PATH * 3, audio_source);
+        wstr_cat(args, MAX_PATH * 3, L"\"");
+    }
     if ((INT_PTR)ShellExecuteW(g_app.hWnd, L"runas", self_exe, args, nullptr, SW_SHOWNORMAL) > 32) {
         DestroyWindow(g_app.hWnd);
     }
 }
 
-static void browse_folder() {
+static void browse_folder(bool audio = false) {
     CoInitialize(nullptr);
     BROWSEINFOW bi;
     mw3_memset(&bi, 0, sizeof(bi));
     bi.hwndOwner = g_app.hWnd;
-    bi.lpszTitle = L().browse_title;
+    bi.lpszTitle = audio ? audio_caption() : L().browse_title;
     bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
     PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
     if (pidl) {
         wchar_t path[MAX_PATH] = {0};
         if (SHGetPathFromIDListW(pidl, path)) {
-            g_app.auto_detected = false;
-            SetWindowTextW(g_app.hEditPath, path);
-            update_folder_status();
+            if (audio) {
+                if (lstrlenW(path)>MAX_PATH-64)
+                    MessageBoxW(g_app.hWnd,L().status_invalid,L().app_title,MB_OK | MB_ICONWARNING);
+                else SetWindowTextW(g_app.hAudioPath, path);
+            } else {
+                g_app.auto_detected = false;
+                SetWindowTextW(g_app.hEditPath, path);
+                update_folder_status();
+            }
         }
         CoTaskMemFree(pidl);
     }
@@ -705,6 +727,11 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
         g_app.hLblDirStatus = mk(L"STATIC", SS_LEFT, 0, 24, 236, 572, 44, 0);
         set_ctrl_font(g_app.hLblDirStatus, g_app.hFontBold);
         g_app.hBtnAdmin = mk(L"BUTTON", BS_PUSHBUTTON | WS_TABSTOP, 0, 24, 288, 260, 30, ID_BTN_ADMIN);
+        g_app.hAudioLabel = mk(L"STATIC", SS_LEFT, 0, 24, 326, 572, 21, 0);
+        g_app.hAudioPath = mk(L"EDIT", ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, 24, 350, 462, 26, ID_AUDIO_PATH);
+        g_app.hAudioBrowse = mk(L"BUTTON", BS_PUSHBUTTON | WS_TABSTOP, 0, 496, 349, 100, 28, ID_AUDIO_BROWSE);
+        SendMessageW(g_app.hAudioPath, EM_SETLIMITTEXT, MAX_PATH-64, 0);
+        SetWindowTextW(g_app.hAudioPath, audio_source);
         SetWindowTextW(g_app.hEditPath, g_app.target_dir);
 
         // Page 2: Options
@@ -797,6 +824,10 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
         } else if (id == ID_EDIT_PATH && code == EN_CHANGE) {
             g_app.auto_detected = false;
             update_folder_status();
+        } else if (id == ID_AUDIO_PATH && code == EN_CHANGE) {
+            GetWindowTextW(g_app.hAudioPath, audio_source, MAX_PATH);
+        } else if (id == ID_AUDIO_BROWSE) {
+            browse_folder(true);
         } else if (id == ID_BTN_BROWSE) {
             browse_folder();
         } else if (id == ID_BTN_ADMIN) {
@@ -818,6 +849,10 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
                 GetWindowTextW(g_app.hEditPath, g_app.target_dir, MAX_PATH * 2);
                 int st = check_mw3_folder(g_app.target_dir);
                 if (st < 2) return 0;
+                if (audio_source[0] && !plain_folder(audio_source,false)) {
+                    MessageBoxW(hWnd,L().status_invalid,L().app_title,MB_OK|MB_ICONWARNING);
+                    return 0;
+                }
                 if (dir_exists(g_app.target_dir) && !can_write_dir(g_app.target_dir)) {
                     if (MessageBoxW(hWnd, L().msg_need_admin_prompt, L().app_title, MB_YESNO | MB_ICONWARNING) == IDYES) {
                         relaunch_as_admin();
@@ -916,6 +951,9 @@ extern "C" void __stdcall WinMainCRTStartup() {
 
     wchar_t self_exe[MAX_PATH * 2] = {0};
     GetModuleFileNameW(nullptr, self_exe, MAX_PATH * 2);
+    WIN32_FILE_ATTRIBUTE_DATA info = {};
+    has_volume = GetFileAttributesExW(self_exe, GetFileExInfoStandard, &info) &&
+                 !info.nFileSizeHigh && info.nFileSizeLow == core_size()+media_size;
     const wchar_t* filename = self_exe;
     for (const auto* p = self_exe; *p; ++p)
         if (*p == L'\\' || *p == L'/') filename = p + 1;
@@ -939,6 +977,10 @@ extern "C" void __stdcall WinMainCRTStartup() {
                        (argv[i][1] == L'D' || argv[i][1] == L'd') && argv[i][2] == L'=') {
                 wstr_copy(g_app.target_dir, MAX_PATH * 2, argv[i] + 3);
                 has_cli_dir = true;
+            } else if (lstrlenW(argv[i])>=7 && CompareStringW(LOCALE_INVARIANT,NORM_IGNORECASE,
+                                                         argv[i],7,L"/AUDIO=",7)==CSTR_EQUAL) {
+                if (!argv[i][7] || lstrlenW(argv[i]+7)>MAX_PATH-64) ExitProcess(1);
+                wstr_copy(audio_source,MAX_PATH,argv[i]+7);
             } else if (wstr_icontains(argv[i], L"/LANG=")) {
                 const wchar_t* code = argv[i] + 6;
                 for (int li = 0; li < LANG_COUNT; ++li) {

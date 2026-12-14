@@ -89,8 +89,8 @@ static const LangStrings g_langs[LANG_COUNT] = {
     // 0: Spanish (Español)
     {
         0x0A, L"es", L"Español",
-        L"MW3 Native Split Screen — Instalador 1.1.0",
-        L"MW3 Native Split Screen   1.1.0",
+        L"MW3 Native Split Screen — Instalador 1.2.0",
+        L"MW3 Native Split Screen   1.2.0",
         L"Call of Duty® Modern Warfare® 3 (2011)    /    Local Co-op",
         L"< Atrás", L"Siguiente >", L"Instalar parche", L"Finalizar", L"Cancelar",
         L"Examinar...", L"Reiniciar como Administrador", L"Desinstalar y restaurar",
@@ -98,7 +98,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
         L"Idioma del instalador:",
         L"Bienvenido al instalador de MW3 Native Split Screen",
         L"Este asistente aplica el parche sobre una copia compatible de Modern Warfare 3 (2011). Comprueba el ejecutable original y guarda una copia antes de actualizarlo.",
-        L"Versión estable 1.1.0",
+        L"Versión estable 1.2.0",
         L"Incluye Operaciones especiales para dos jugadores, controles de teclado y ratón, compatibilidad con Xbox y PlayStation, audio y todos los iconos HD. Se conservarán tus perfiles y ajustes. Cierra el juego antes de instalar.",
 
 
@@ -156,8 +156,8 @@ static const LangStrings g_langs[LANG_COUNT] = {
     // 1: English
     {
         0x09, L"en", L"English",
-        L"MW3 Native Split Screen — Setup 1.1.0",
-        L"MW3 Native Split Screen   1.1.0",
+        L"MW3 Native Split Screen — Setup 1.2.0",
+        L"MW3 Native Split Screen   1.2.0",
         L"Call of Duty® Modern Warfare® 3 (2011)    /    Local Co-op",
         L"< Back", L"Next >", L"Install Patch", L"Finish", L"Cancel",
         L"Browse...", L"Relaunch as Administrator", L"Uninstall & Restore",
@@ -165,7 +165,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
         L"Installer language:",
         L"Welcome to MW3 Native Split Screen Setup",
         L"This wizard patches a supported copy of Modern Warfare 3 (2011). It checks the original executable and backs it up before applying the update.",
-        L"Stable release 1.1.0",
+        L"Stable release 1.2.0",
         L"Play Special Ops and Survival together. Customize Player 2, adjust each controller and try the Black Tuesday preview. Close MW3 before installing. Your profiles and settings are kept.",
 
 
@@ -223,8 +223,8 @@ static const LangStrings g_langs[LANG_COUNT] = {
     // 2: Portuguese (Português)
     {
         0x16, L"pt", L"Português",
-        L"MW3 Native Split Screen — Instalador 1.1.0",
-        L"MW3 Native Split Screen   1.1.0",
+        L"MW3 Native Split Screen — Instalador 1.2.0",
+        L"MW3 Native Split Screen   1.2.0",
         L"Call of Duty® Modern Warfare® 3 (2011)    /    Local Co-op",
         L"< Voltar", L"Avançar >", L"Instalar patch", L"Concluir", L"Cancelar",
         L"Procurar...", L"Reiniciar como Administrador", L"Desinstalar e restaurar",
@@ -232,7 +232,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
         L"Idioma do instalador:",
         L"Bem-vindo ao instalador do MW3 Native Split Screen",
         L"Este assistente aplica o patch a uma cópia compatível de Modern Warfare 3 (2011). Verifica o executável original e faz backup antes da atualização.",
-        L"Versão estável 1.1.0",
+        L"Versão estável 1.2.0",
         L"Inclui Operações Especiais para dois jogadores, teclado e mouse, controles Xbox e PlayStation, áudio e ícones HD. Seus perfis e ajustes serão mantidos. Feche o jogo antes de instalar.",
 
 
@@ -248,7 +248,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
 
         L"Opções de instalação",
         L"Escolha o que o instalador aplicará na sua cópia de Modern Warfare 3:",
-        L"MW3 Native Split Screen 1.1.0   ·   Special Ops   +   mw3-pads",
+        L"MW3 Native Split Screen 1.2.0   ·   Special Ops   +   mw3-pads",
         L"Restaurar splash.bmp e logo.bmp ausentes a partir do backup local",
         L"Criar atalhos dentro da pasta do jogo",
         L"Criar atalhos na Área de Trabalho",
@@ -290,8 +290,8 @@ static const LangStrings g_langs[LANG_COUNT] = {
     // 3: French (Français)
     {
         0x0C, L"fr", L"Français",
-        L"MW3 Native Split Screen — Installation 1.1.0",
-        L"MW3 Native Split Screen   1.1.0",
+        L"MW3 Native Split Screen — Installation 1.2.0",
+        L"MW3 Native Split Screen   1.2.0",
         L"Call of Duty® Modern Warfare® 3 (2011)    /    Local Co-op",
         L"< Précédent", L"Suivant >", L"Installer le patch", L"Terminer", L"Annuler",
         L"Parcourir...", L"Relancer en Administrateur", L"Désinstaller et restaurer",
@@ -299,7 +299,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
         L"Langue de l'installateur :",
         L"Bienvenue dans l'installateur MW3 Native Split Screen",
         L"Cet assistant applique le correctif à une copie compatible de Modern Warfare 3 (2011). Il vérifie le fichier exécutable original et le sauvegarde avant la mise à jour.",
-        L"Version stable 1.1.0",
+        L"Version stable 1.2.0",
         L"Inclut les Opérations spéciales à deux, le clavier et la souris, les manettes Xbox et PlayStation, le son et les icônes HD. Vos profils et réglages sont conservés. Fermez le jeu avant l’installation.",
 
 
@@ -315,7 +315,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
 
         L"Options d'installation",
         L"Choisissez les actions à appliquer sur votre copie de Modern Warfare 3 :",
-        L"MW3 Native Split Screen 1.1.0   ·   Special Ops   +   mw3-pads",
+        L"MW3 Native Split Screen 1.2.0   ·   Special Ops   +   mw3-pads",
         L"Restaurer splash.bmp et logo.bmp depuis la sauvegarde locale si nécessaire",
         L"Créer des raccourcis dans le dossier du jeu",
         L"Créer des raccourcis sur le Bureau",
@@ -357,8 +357,8 @@ static const LangStrings g_langs[LANG_COUNT] = {
     // 4: German (Deutsch)
     {
         0x07, L"de", L"Deutsch",
-        L"MW3 Native Split Screen — Setup 1.1.0",
-        L"MW3 Native Split Screen   1.1.0",
+        L"MW3 Native Split Screen — Setup 1.2.0",
+        L"MW3 Native Split Screen   1.2.0",
         L"Call of Duty® Modern Warfare® 3 (2011)    /    Local Co-op",
         L"< Zurück", L"Weiter >", L"Patch installieren", L"Fertigstellen", L"Abbrechen",
         L"Durchsuchen...", L"Als Administrator neu starten", L"Deinstallieren & Wiederherstellen",
@@ -366,7 +366,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
         L"Installationssprache:",
         L"Willkommen beim MW3 Native Split Screen Setup",
         L"Dieser Assistent aktualisiert eine unterstützte Version von Modern Warfare 3 (2011). Er prüft die ursprüngliche Programmdatei und sichert sie vor der Aktualisierung.",
-        L"Stabile Version 1.1.0",
+        L"Stabile Version 1.2.0",
         L"Enthält Spezialeinheit für zwei Spieler, Tastatur und Maus, Xbox- und PlayStation-Controller, Audio und HD-Symbole. Profile und Einstellungen bleiben erhalten. Bitte das Spiel vorher schließen.",
 
 
@@ -382,7 +382,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
 
         L"Installationsoptionen",
         L"Wählen Sie aus, was auf Ihre Kopie von Modern Warfare 3 angewendet werden soll:",
-        L"MW3 Native Split Screen 1.1.0   ·   Special Ops   +   mw3-pads",
+        L"MW3 Native Split Screen 1.2.0   ·   Special Ops   +   mw3-pads",
         L"Fehlende splash.bmp und logo.bmp aus der lokalen Sicherung wiederherstellen",
         L"Verknüpfungen im Spielordner erstellen",
         L"Verknüpfungen auf dem Desktop erstellen",
@@ -424,8 +424,8 @@ static const LangStrings g_langs[LANG_COUNT] = {
     // 5: Italian (Italiano)
     {
         0x10, L"it", L"Italiano",
-        L"MW3 Native Split Screen — Installazione 1.1.0",
-        L"MW3 Native Split Screen   1.1.0",
+        L"MW3 Native Split Screen — Installazione 1.2.0",
+        L"MW3 Native Split Screen   1.2.0",
         L"Call of Duty® Modern Warfare® 3 (2011)    /    Local Co-op",
         L"< Indietro", L"Avanti >", L"Installa patch", L"Fine", L"Annulla",
         L"Sfoglia...", L"Riavvia come Amministratore", L"Disinstalla e ripristina",
@@ -433,7 +433,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
         L"Lingua del programma di installazione:",
         L"Benvenuto nell'installazione di MW3 Native Split Screen",
         L"Questa procedura applica la patch a una copia compatibile di Modern Warfare 3 (2011). Verifica il file eseguibile originale e ne crea una copia di sicurezza prima di aggiornarlo.",
-        L"Versione stabile 1.1.0",
+        L"Versione stabile 1.2.0",
         L"Include Operazioni speciali per due giocatori, tastiera e mouse, controller Xbox e PlayStation, audio e icone HD. I profili e le impostazioni vengono mantenuti. Chiudi il gioco prima di installare.",
 
 
@@ -449,7 +449,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
 
         L"Opzioni di installazione",
         L"Scegli quali operazioni eseguire sulla tua copia di Modern Warfare 3:",
-        L"MW3 Native Split Screen 1.1.0   ·   Special Ops   +   mw3-pads",
+        L"MW3 Native Split Screen 1.2.0   ·   Special Ops   +   mw3-pads",
         L"Ripristina splash.bmp e logo.bmp mancanti dal backup locale",
         L"Crea collegamenti nella cartella del gioco",
         L"Crea collegamenti sul Desktop",
@@ -491,8 +491,8 @@ static const LangStrings g_langs[LANG_COUNT] = {
     // 6: Russian (Русский)
     {
         0x19, L"ru", L"Русский",
-        L"MW3 Native Split Screen — Установка 1.1.0",
-        L"MW3 Native Split Screen   1.1.0",
+        L"MW3 Native Split Screen — Установка 1.2.0",
+        L"MW3 Native Split Screen   1.2.0",
         L"Call of Duty® Modern Warfare® 3 (2011)    /    Local Co-op",
         L"< Назад", L"Далее >", L"Установить патч", L"Готово", L"Отмена",
         L"Обзор...", L"Перезапустить от Администратора", L"Удалить и восстановить",
@@ -500,7 +500,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
         L"Язык установщика:",
         L"Добро пожаловать в установщик MW3 Native Split Screen",
         L"Мастер применит патч к совместимой копии Modern Warfare 3 (2011). Перед обновлением он проверит исходный исполняемый файл и создаст его резервную копию.",
-        L"Стабильная версия 1.1.0",
+        L"Стабильная версия 1.2.0",
         L"Включает спецоперации для двоих, поддержку клавиатуры и мыши, геймпадов Xbox и PlayStation, звук и значки HD. Профили и настройки сохраняются. Перед установкой закройте игру.",
 
 
@@ -516,7 +516,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
 
         L"Параметры установки",
         L"Выберите действия, которые выполнит установщик в вашей копии Modern Warfare 3:",
-        L"MW3 Native Split Screen 1.1.0   ·   Special Ops   +   mw3-pads",
+        L"MW3 Native Split Screen 1.2.0   ·   Special Ops   +   mw3-pads",
         L"Восстановить отсутствующие splash.bmp и logo.bmp из локальной резервной копии",
         L"Создать ярлыки в папке с игрой",
         L"Создать ярлыки на Рабочем столе",
@@ -558,8 +558,8 @@ static const LangStrings g_langs[LANG_COUNT] = {
     // 7: Polish (Polski)
     {
         0x15, L"pl", L"Polski",
-        L"MW3 Native Split Screen — Instalator 1.1.0",
-        L"MW3 Native Split Screen   1.1.0",
+        L"MW3 Native Split Screen — Instalator 1.2.0",
+        L"MW3 Native Split Screen   1.2.0",
         L"Call of Duty® Modern Warfare® 3 (2011)    /    Local Co-op",
         L"< Wstecz", L"Dalej >", L"Zainstaluj łatkę", L"Zakończ", L"Anuluj",
         L"Przeglądaj...", L"Uruchom ponownie jako Administrator", L"Odinstaluj i przywróć",
@@ -567,7 +567,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
         L"Język instalatora:",
         L"Witamy w instalatorze MW3 Native Split Screen",
         L"Ten kreator aktualizuje obsługiwaną wersję Modern Warfare 3 (2011). Sprawdza oryginalny plik wykonywalny i tworzy jego kopię zapasową przed aktualizacją.",
-        L"Wersja stabilna 1.1.0",
+        L"Wersja stabilna 1.2.0",
         L"Zawiera Operacje specjalne dla dwóch graczy, obsługę klawiatury, myszy i padów Xbox i PlayStation, dźwięk i ikony HD. Profile i ustawienia zostaną zachowane. Zamknij grę przed instalacją.",
 
 
@@ -583,7 +583,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
 
         L"Opcje instalacji",
         L"Wybierz działania, które instalator wykona w Twojej kopii Modern Warfare 3:",
-        L"MW3 Native Split Screen 1.1.0   ·   Special Ops   +   mw3-pads",
+        L"MW3 Native Split Screen 1.2.0   ·   Special Ops   +   mw3-pads",
         L"Przywróć brakujące pliki splash.bmp i logo.bmp z lokalnej kopii zapasowej",
         L"Utwórz skróty w folderze gry",
         L"Utwórz skróty na Pulpicie",
@@ -625,8 +625,8 @@ static const LangStrings g_langs[LANG_COUNT] = {
     // 8: Turkish (Türkçe)
     {
         0x1F, L"tr", L"Türkçe",
-        L"MW3 Native Split Screen — Kurulum 1.1.0",
-        L"MW3 Native Split Screen   1.1.0",
+        L"MW3 Native Split Screen — Kurulum 1.2.0",
+        L"MW3 Native Split Screen   1.2.0",
         L"Call of Duty® Modern Warfare® 3 (2011)    /    Local Co-op",
         L"< Geri", L"İleri >", L"Yamayı Kur", L"Bitir", L"İptal",
         L"Gözat...", L"Yönetici Olarak Yeniden Başlat", L"Kaldır ve Geri Yükle",
@@ -634,7 +634,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
         L"Kurulum dili:",
         L"MW3 Native Split Screen Kurulumuna Hoş Geldiniz",
         L"Bu sihirbaz Modern Warfare 3 (2011) oyununun desteklenen bir kopyasına yamayı uygular. Güncellemeden önce orijinal çalıştırılabilir dosyayı doğrular ve yedekler.",
-        L"Kararlı sürüm 1.1.0",
+        L"Kararlı sürüm 1.2.0",
         L"İki kişilik Özel Operasyonlar, klavye ve fare, Xbox ve PlayStation kontrolcüleri, ses ve HD simgeler dahildir. Profiller ve ayarlar korunur. Kurulumdan önce oyunu kapatın.",
 
 
@@ -650,7 +650,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
 
         L"Kurulum Seçenekleri",
         L"Modern Warfare 3 kopyanıza uygulanacak işlemleri seçin:",
-        L"MW3 Native Split Screen 1.1.0   ·   Special Ops   +   mw3-pads",
+        L"MW3 Native Split Screen 1.2.0   ·   Special Ops   +   mw3-pads",
         L"Eksik splash.bmp ve logo.bmp dosyalarını yerel yedekten geri yükle",
         L"Oyun klasörünün içine kısayollar oluştur",
         L"Masaüstüne kısayollar oluştur",
@@ -692,8 +692,8 @@ static const LangStrings g_langs[LANG_COUNT] = {
     // 9: Japanese (日本語)
     {
         0x11, L"ja", L"日本語",
-        L"MW3 Native Split Screen — セットアップ 1.1.0",
-        L"MW3 Native Split Screen   1.1.0",
+        L"MW3 Native Split Screen — セットアップ 1.2.0",
+        L"MW3 Native Split Screen   1.2.0",
         L"Call of Duty® Modern Warfare® 3 (2011)    /    Local Co-op",
         L"< 戻る", L"次へ >", L"パッチを適用", L"完了", L"キャンセル",
         L"参照...", L"管理者として再起動", L"アンインストールと復元",
@@ -701,7 +701,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
         L"インストーラーの言語:",
         L"MW3 Native Split Screen セットアップへようこそ",
         L"対応するバージョンの Modern Warfare 3 (2011) にパッチを適用します。更新の前に元の実行ファイルを検証し、バックアップします。",
-        L"安定版 1.1.0",
+        L"安定版 1.2.0",
         L"2人用スペシャルオプス、キーボードとマウス、Xbox と PlayStation のコントローラー、音声、HD アイコンを含みます。プロフィールと設定は保持されます。インストール前にゲームを終了してください。",
 
 
@@ -717,7 +717,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
 
         L"インストールオプション",
         L"Modern Warfare 3 に適用する項目を選択してください:",
-        L"MW3 Native Split Screen 1.1.0   ·   Special Ops   +   mw3-pads",
+        L"MW3 Native Split Screen 1.2.0   ·   Special Ops   +   mw3-pads",
         L"不足している splash.bmp と logo.bmp をローカルのバックアップから復元",
         L"ゲームフォルダ内にショートカットを作成する",
         L"デスクトップにショートカットを作成する",
@@ -759,8 +759,8 @@ static const LangStrings g_langs[LANG_COUNT] = {
     // 10: Korean (한국어)
     {
         0x12, L"ko", L"한국어",
-        L"MW3 Native Split Screen — 설치 프로그램 1.1.0",
-        L"MW3 Native Split Screen   1.1.0",
+        L"MW3 Native Split Screen — 설치 프로그램 1.2.0",
+        L"MW3 Native Split Screen   1.2.0",
         L"Call of Duty® Modern Warfare® 3 (2011)    /    Local Co-op",
         L"< 이전", L"다음 >", L"패치 설치", L"마침", L"취소",
         L"찾아보기...", L"관리자 권한으로 다시 시작", L"제거 및 복원",
@@ -768,7 +768,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
         L"설치 프로그램 언어:",
         L"MW3 Native Split Screen 설치에 오신 것을 환영합니다",
         L"지원되는 Modern Warfare 3 (2011) 버전에 패치를 적용합니다. 업데이트 전에 원본 실행 파일을 확인하고 백업합니다.",
-        L"안정 버전 1.1.0",
+        L"안정 버전 1.2.0",
         L"2인용 스페셜 옵스, 키보드와 마우스, Xbox 및 PlayStation 컨트롤러 지원, 오디오와 HD 아이콘이 포함됩니다. 프로필과 설정은 보존됩니다. 설치 전에 게임을 종료하세요.",
 
 
@@ -784,7 +784,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
 
         L"설치 옵션",
         L"Modern Warfare 3에 적용할 작업을 선택하세요:",
-        L"MW3 Native Split Screen 1.1.0   ·   Special Ops   +   mw3-pads",
+        L"MW3 Native Split Screen 1.2.0   ·   Special Ops   +   mw3-pads",
         L"누락된 splash.bmp 및 logo.bmp를 로컬 백업에서 복원",
         L"게임 폴더 안에 바로 가기 만들기",
         L"바탕 화면에 바로 가기 만들기",
@@ -826,8 +826,8 @@ static const LangStrings g_langs[LANG_COUNT] = {
     // 11: Simplified Chinese (中文 (简体))
     {
         0x04, L"zh", L"中文 (简体)",
-        L"MW3 Native Split Screen — 安装程序 1.1.0",
-        L"MW3 Native Split Screen   1.1.0",
+        L"MW3 Native Split Screen — 安装程序 1.2.0",
+        L"MW3 Native Split Screen   1.2.0",
         L"Call of Duty® Modern Warfare® 3 (2011)    /    Local Co-op",
         L"< 上一步", L"下一步 >", L"安装补丁", L"完成", L"取消",
         L"浏览...", L"以管理员身份重启", L"卸载并还原",
@@ -835,7 +835,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
         L"安装程序语言：",
         L"欢迎使用 MW3 Native Split Screen 安装程序",
         L"此向导为受支持的《使命召唤：现代战争 3》(2011) 安装补丁。更新前会验证原始可执行文件并创建备份。",
-        L"稳定版 1.1.0",
+        L"稳定版 1.2.0",
         L"包含双人特别行动、键鼠支持、Xbox 和 PlayStation 手柄支持、音频和高清图标。保留个人档案和设置。请在安装前关闭游戏。",
 
 
@@ -851,7 +851,7 @@ static const LangStrings g_langs[LANG_COUNT] = {
 
         L"安装选项",
         L"选择要在你的《现代战争3》目录中执行的操作：",
-        L"MW3 Native Split Screen 1.1.0   ·   Special Ops   +   mw3-pads",
+        L"MW3 Native Split Screen 1.2.0   ·   Special Ops   +   mw3-pads",
         L"从本地备份还原缺失的 splash.bmp 和 logo.bmp",
         L"在游戏目录中创建快捷方式",
         L"在桌面创建快捷方式",

@@ -21,8 +21,8 @@ struct State {
 // confirm glyph can follow the native focus without rebuilding a menu.
 void display(const Group& g,pad_icons::Family family) {
     const bool pad=family!=pad_icons::pc;
-    constexpr const char* host[]={"ENTER","ESC","[X]","[Y]","G"};
-    constexpr const char* guest[]={"TAB","BACKSPACE","F2","F3"};
+    const char* host[]={tr("ENTER"),"ESC","[X]","[Y]","G"};
+    const char* guest[]={"TAB",tr("BACKSPACE"),"F2","F3"};
     auto* label=g.parts[g.strips];
     auto* tile=g.parts[0];
     auto* material=pad ? pad_icons::material(pad_icons::tile(family,g.key)) : nullptr;
@@ -108,7 +108,7 @@ void update(MenuStorage& s,const Byte* context,U32 connected,U32 gesture,bool jo
     const U32 arriving=((gesture&~p.previousGesture)>>24)&connected&~host;
     if (joining && !s.joinedPad && arriving) p.waiting=arriving;
     const bool hostLocked=joining && local_menu::desktop().host &&
-                          (s.joinedPad==5 || !s.joinedPad);
+                          local_menu::desktop().host!=s.joinedPad;
     if (!focused || (!hostLocked && (moved || (keys&~p.previousKeys)))) {
         p.host=p.waiting=0;
         if (!twoLocalClients()) *reinterpret_cast<U32*>(HOST_PAD_ACTIVE)=0;

@@ -1,8 +1,10 @@
 # Controllers and feedback
 
-MW3 Native Split Screen 1.1.0 includes MW3Pads, SDL3, statically linked Opus and the default configuration. The game loads them from `mw3-pads`. Updates keep your `pads.ini`. Use `pads.default.ini` for reference.
+MW3 Native Split Screen 1.2.0 includes MW3Pads, SDL3, statically linked Opus and the default configuration. The game loads them from `mw3-pads`. Updates keep your `pads.ini`. Use `pads.default.ini` for reference.
 
 ## Getting connected
+
+Player 1 can use Xbox and Player 2 can use PlayStation, or the other way around. Two controllers of the same model also work when Windows exposes two distinct devices. The lobby reserves the guest's input slot before loading the level. Reconnect a missing controller before continuing. If a mapper presents both a physical and a virtual copy of the same pad, expose only one of them to the game.
 
 Open Split Screen with the device Player 1 will use. Join with the other controller or press Tab for a keyboard. If Player 1 opened the menu with a pad, Tab gives Player 2 the regular mouse and keyboard. Otherwise it gives Player 2 the dedicated number pad layout. In Survival, press D-pad Up to ready up between waves. Keyboard players use the PC ready binding (normally F5) or number pad divide for shared controls.
 

@@ -73,10 +73,10 @@ void refresh(Focus& f,bool offlineHint=false) {
         move(f.icon[i],r);
     }
     if (f.hintText) {
-        constexpr const char* tips[]={"Start the operation.","Change the operation.","",
-            "Choose the difficulty for P1.","Choose the difficulty for P2.",
-            "View your stats."};
-        const char* tip=offlineHint ? "Friends are unavailable offline." : footer ? "" : tips[row];
+        const char* tips[]={tr("Start the operation."),tr("Change the operation."),"",
+            tr("Choose the difficulty for P1."),tr("Choose the difficulty for P2."),
+            tr("View your stats.")};
+        const char* tip=offlineHint ? tr("Friends are unavailable offline.") : footer ? "" : tips[row];
         f.hintText->data=reinterpret_cast<U32>(tip);
     }
 }
@@ -201,17 +201,17 @@ void players(Page& page,const Byte* const* root,U32 index) {
 }
 
 void footer(Page& p,Focus* f) {
-    auto* summary=p.text("Game Summary",{76,183,123,21,2,2},.36f);
+    auto* summary=p.text(tr("Game Summary"),{76,183,123,21,2,2},.36f);
     // Back/View is the summary shortcut. Friends is unavailable offline.
     const U32 view=p.list.count;
     p.fill({203,184,20,20,2,2},1.f,.95f);
     p.text("<",{205,185,16,17,2,2},.27f,9,9);
     if (!p.good || !prompts::add(p.s,p.list.items+view,1,4,false)) {p.good=false;return;}
-    tint(p.text("Friends",{223,183,53,21,2,2},.34f),1,1,1,.55f);
+    tint(p.text(tr("Friends"),{223,183,53,21,2,2},.34f),1,1,1,.55f);
     const U32 first=p.list.count;
     p.prompt(289,194,3);
     for (U32 i=first;i<p.list.count;++i) field<float>(p.list.items[i],0x5c)=.55f;
-    auto* back=p.text("Back",{301,183,38,21,2,2},.34f);
+    auto* back=p.text(tr("Back"),{301,183,38,21,2,2},.34f);
     if (f) { f->summaryLabel=summary; f->backLabel=back; }
     p.prompt(351,194,1);
 }
@@ -226,7 +226,7 @@ void frame(Page& p,const Byte* const* root,const Byte* const* src,U32 which) {
     p.fill({-427,-240,302,480,2,2},0,0.49f);
     p.add(src[7],{-125,-240,13,480,2,2});
     p.fill({-125,-240,.55f,480,2,2},.75f,.30f);
-    p.text("SPLIT SCREEN",{-423,-202,273,27,2,2},.50f,10,9);
+    p.text(tr("SPLIT SCREEN"),{-423,-202,273,27,2,2},.50f,10,9);
     p.add(src[18],{-427,-175,302,5.3f,2,2});
     p.fill({-371,-51,246,.6f,2,2},.80f,.51f);
     players(p,root,which);
@@ -299,8 +299,8 @@ Byte* build(MenuStorage& s,const Byte* text,const Byte* native,const Byte* barra
     f.top=-169;
     f.step=20;
     f.bar=p.add(src[29],{-427,-169,302,18,2,2});
-    constexpr const char* names[]={"START OP","CHANGE OP","SELECT ROLE",
-                                  "P1 DIFFICULTY","P2 DIFFICULTY","BARRACKS"};
+    const char* names[]={tr("START OP"),tr("CHANGE OP"),tr("SELECT ROLE"),
+                                  tr("P1 DIFFICULTY"),tr("P2 DIFFICULTY"),tr("BARRACKS")};
     const char* commands[]={survival ? launchSurvival : launchMission,change,nullptr,
                          survival ? nullptr : openDifficultyP1,survival ? nullptr : openDifficultyP2,records};
     constexpr U32 source[]={31,37,0,57,67,78};

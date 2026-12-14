@@ -4,7 +4,7 @@
 #include <initializer_list>
 #include <stdexcept>
 #include <wrl/client.h>
-#include "split_view_present.cpp"
+#include "../src/split_view_present.cpp"
 
 using Microsoft::WRL::ComPtr;
 static void check(HRESULT hr) {

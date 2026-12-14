@@ -1,10 +1,13 @@
 """Run the local PE's player contexts on x86 without starting MW3 or Direct3D.
 
-Usage: python test_split_player_context.py path/to/iw5sp.exe
+Usage: python tests/test_split_player_context.py path/to/iw5sp.exe
 Requires pefile and Unicorn. Only allocator/free callbacks use a test heap.
 """
 import struct
+
+from pathlib import Path
 import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import pefile
 from unicorn import Uc, UC_ARCH_X86, UC_MODE_32, UC_HOOK_CODE

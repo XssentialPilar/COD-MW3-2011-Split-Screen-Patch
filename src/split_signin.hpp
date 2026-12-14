@@ -22,10 +22,10 @@ bool buildRegistrationActions(MenuStorage& s,const Byte* source) {
     const auto* body=appendScript(s,"\"open\" \"mw3_j2_body\" ; ");
     const auto* edit=appendScript(s,"\"open\" \"mw3_j2_name\" ; ");
     const auto* apply=appendScript(s,"\"open\" \"mw3_j2_accept\" ; ");
-    p.editor=cloneTextPanel(s,source,"mw3_j2_name","CUSTOMIZE P2",
+    p.editor=cloneTextPanel(s,source,"mw3_j2_name",tr("CUSTOMIZE P2"),
         p.caption,p.bodyText,apply,body,s.closePanel);
-    s.guestSelect=cloneTextPanel(s,source,"mw3_so_guest","PLAYER 2",
-        s.guestChoiceText,"Change profile",accept,next,s.closePanel);
+    s.guestSelect=cloneTextPanel(s,source,"mw3_so_guest",tr("PLAYER 2"),
+        s.guestChoiceText,tr("Change profile"),accept,next,s.closePanel);
     if (!s.guestSelect || !p.soldier || !p.accept || !p.editor || !body || !edit || !apply) return false;
     auto** list=field<Byte**>(s.guestSelect,menuItems);
     // Only 10/11, 12/13 and 14/15 are real button/label pairs. 16..22
@@ -53,17 +53,17 @@ bool buildRegistrationActions(MenuStorage& s,const Byte* source) {
     field<float>(editor[11],0xd4)=.32f;
     field<float>(editor[13],0xd4)=.32f;
     // IW5 PC has a single local storage root. Never redirect or move saves.
-    s.devicePanel=cloneTextPanel(s,source,"mw3_so_device","SELECT SAVE LOCATION",
-        "This PC  /  players2","Back",s.closePanel,s.closePanel,s.closePanel);
-    s.guestDevicePanel=cloneTextPanel(s,source,"mw3_so_guest_device","PLAYER 2 STORAGE",
-        "This PC  /  mw3ss_profiles (.j2)","Back",s.closePanel,s.closePanel,s.closePanel);
+    s.devicePanel=cloneTextPanel(s,source,"mw3_so_device",tr("SELECT SAVE LOCATION"),
+        tr("This PC  /  players2"),tr("Back"),s.closePanel,s.closePanel,s.closePanel);
+    s.guestDevicePanel=cloneTextPanel(s,source,"mw3_so_guest_device",tr("PLAYER 2 STORAGE"),
+        tr("This PC  /  mw3ss_profiles (.j2)"),tr("Back"),s.closePanel,s.closePanel,s.closePanel);
     if (!s.guestDevice || !s.guestDevicePanel) return false;
     if (!s.guestSelect || !s.devicePanel || !next || !accept || !s.hostProfile ||
         !s.hostDevice || !s.guestProfile || !s.closePanel) return false;
     for (auto* event:s.joinEvent) if (!event) return false;
     const auto* label=field<Byte**>(s.guestSelect,menuItems)[11];
     s.guestChoiceLabel=const_cast<Token*>(field<const Statement*>(label,itemTextExpression)->tokens)+1;
-    appendText(s.guestNameText,"GUEST 2");
+    appendText(s.guestNameText,tr("GUEST 2"));
     appendText(s.rankText,"1");
     return true;
 }
@@ -118,8 +118,8 @@ GuestDisplay buildRegistration(MenuStorage& s,Byte* menu,const Byte* const* root
                                const Byte* const* cards) {
     auto& guest=identity::panel();
     if (!cards[103] ||
-        !finishGuestPanel(s,s.guestSelect,cards[103],guest.saveHint,"Choose the first row to confirm") ||
-        !finishGuestPanel(s,guest.editor,cards[103],"Up to 15 characters","Accept, then confirm your profile")) return {};
+        !finishGuestPanel(s,s.guestSelect,cards[103],guest.saveHint,tr("Choose the first row to confirm")) ||
+        !finishGuestPanel(s,guest.editor,cards[103],tr("Up to 15 characters"),tr("Accept, then confirm your profile"))) return {};
     auto** src=field<Byte**>(menu,menuItems);
     auto* title=src[9];
     auto* button=src[10];
@@ -131,7 +131,7 @@ GuestDisplay buildRegistration(MenuStorage& s,Byte* menu,const Byte* const* root
     placeItem(title,{0,-208,440,30,1,2});
     field<U32>(title,itemTextAlignment)=8;
     field<float>(title,0xd4)=0.52f;
-    if (!setLabel(s,title,"START SPLIT SCREEN")) return {};
+    if (!setLabel(s,title,tr("START SPLIT SCREEN"))) return {};
     if (!first.add(signInRule(s,menu,cards[103],{0,-179,254,0.8f,1,2},0.34f)) ||
         !first.add(signInRule(s,menu,cards[103],{-210,0,210,0.65f,2,2},0.18f)) ||
         !first.add(signInRule(s,menu,cards[103],{0,0,210,0.65f,2,2},0.18f))) return {};
@@ -154,9 +154,9 @@ GuestDisplay buildRegistration(MenuStorage& s,Byte* menu,const Byte* const* root
         !action(first,"join_host_device",-27,s.hostDevice) || !first.add(title)) return {};
     placeItem(button,{-110,-103,167,20,2,2});
     placeItem(src[12],{-130,-81,187,20,2,2});
-    if (!first.add(button) || !row(first,"Waiting for another player",-93,53) ||
-        !first.add(src[12]) || !row(first,"Leave game",-71) ||
-        !row(first,"Change profile",-49) || !row(first,"Select save location",-27)) return {};
+    if (!first.add(button) || !row(first,tr("Waiting for another player"),-93,53) ||
+        !first.add(src[12]) || !row(first,tr("Leave game"),-71) ||
+        !row(first,tr("Change profile"),-49) || !row(first,tr("Select save location"),-27)) return {};
     if (!appendProfileCard(s,menu,first.items,first.count,cards,root,-140,-159,false,label)) return {};
     // Keep Enter on Continue, ahead of the additional mouse targets.
     for (U32 i=7;i<=8;++i) {
@@ -167,31 +167,31 @@ GuestDisplay buildRegistration(MenuStorage& s,Byte* menu,const Byte* const* root
     for (U32 i=1;i<4;++i)
         if (!faceButton(s,menu,first,cards[103],label,-93.0f+22*i,i)) return {};
     for (U32 i=0;i<first.count;++i) if (!both.add(first.items[i])) return {};
-    if (!row(both,"Continue",-93)) return {};
+    if (!row(both,tr("Continue"),-93)) return {};
     both.items[11]=both.items[--both.count];
     if (!faceButton(s,menu,both,cards[103],label,-93,0)) return {};
     if (!action(first,"join_guest",93,appendScript(s,"\"open\" \"mw3_so_take_seat\" ; ")) ||
-        !row(first,"Join game",93) || !faceButton(s,menu,first,cards[103],label,93,0,true)) return {};
+        !row(first,tr("Join game"),93) || !faceButton(s,menu,first,cards[103],label,93,0,true)) return {};
     if (!appendProfileCard(s,menu,both.items,both.count,cards,root,-140,27,true,label)) return {};
     if (!action(both,"join_guest_continue",93,appendScript(s,openModes))) return {};
     s.guestContinue=both.items[both.count-1];
     if (
         !action(both,"join_guest_leave",115,appendScript(s,"\"open\" \"mw3_so_release_seat\" ; ")) ||
         !action(both,"join_guest_profile",137,s.guestProfile) ||
-        !row(both,"Continue",93) || !row(both,"Leave game",115)) return {};
+        !row(both,tr("Continue"),93) || !row(both,tr("Leave game"),115)) return {};
     for (U32 i=0;i<3;++i)
         if (!faceButton(s,menu,both,cards[103],label,93.0f+22*i,i,true)) return {};
     JoinList saved{reserve<Byte*>(s,JoinList::limit*4),0};
     if (!saved.items) return {};
     for (U32 i=0;i<both.count;++i) if (!saved.add(both.items[i])) return {};
-    if (!row(saved,"Change profile",137) ||
+    if (!row(saved,tr("Change profile"),137) ||
         !action(saved,"join_guest_device",159,s.guestDevice) ||
-        !row(saved,"Select save location",159) ||
+        !row(saved,tr("Select save location"),159) ||
         !faceButton(s,menu,saved,cards[103],label,159,3,true)) return {};
     s.registeredItems=saved.items;
     s.registeredCount=saved.count;
-    if (!row(both,"Choose profile",137)) return {};
-    auto* hint=row(both,"Choose a profile to save your progress.",159,53);
+    if (!row(both,tr("Choose profile"),137)) return {};
+    auto* hint=row(both,tr("Choose a profile to save your progress."),159,53);
     if (!hint) return {};
     field<float>(hint,0x5C)=0.72f;
     field<float>(hint,0xD4)=0.35f;

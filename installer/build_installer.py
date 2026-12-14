@@ -13,14 +13,15 @@ import tempfile
 import zlib
 import zipfile
 import pefile
+import language_bundle
 
 ROOT = Path(__file__).resolve().parent.parent
 INST_DIR = Path(__file__).resolve().parent
 OUTPUT_EXE = ROOT / "MW3_Native_SplitScreen_Setup.exe"
 STOCK_SHA256 = "91948eeeab3338f8855f8d03d26f9f0e934cbcd7f21d26b80211ed4c7d650397"
 PAYLOAD_MAGIC = 0x5033574D  # "MW3P"
-VERSION = "1.1.0"
-PATCH_SHA256 = "e8b91b0b426f70794aed81db4080d865312da24a9861de0b0d89323e3874e55c"
+VERSION = "1.2.0"
+PATCH_SHA256 = "87bbba55db5b3daee4ac8da1748119872767485a4fa60fcacabb687060f2aa08"
 PADS_HASHES = {
     "MW3Pads.dll": "0f8b018553a64b4547ce8aeabc9593588d99a94a5fb667f00685109f6ef2ec6d",
     "SDL3.dll": "7edca2cb5de04f788dff650791f28d2f47c3e9dd55a8eaf847254a0a3dbbb13c",
@@ -30,6 +31,8 @@ PADS_HASHES = {
 # Accept only verified prior builds. Never replace an
 # unrelated executable just because an old stock backup happens to exist.
 UPGRADE_FROM = (
+    "e8b91b0b426f70794aed81db4080d865312da24a9861de0b0d89323e3874e55c",  # 1.1.0
+    "ee1d9e1f41adb8be4783adc06b0bb992e89a2a827464eee3ab3c24f5bab45f64",  # preview
     "38c6b9fd00828c2217e4d11781a878b48ce4d96940cb225ebc75992045084d4d",  # 1.0.0
     "56a31cfa01b061a83ccbcf122ac0774a6f8724b9e8394a2cb608772824e2d731",  # preview
     "c834011b0ef81aca43908fc7bce2d50b37317e3919097aac0cd9e975d9e533e7",
@@ -63,7 +66,7 @@ def components(pads: Path) -> dict[str, bytes]:
     for name, expected in PADS_HASHES.items():
         data = (pads / name).read_bytes()
         if hashlib.sha256(data).hexdigest() != expected:
-            raise ValueError(f"Unexpected 1.1.0 dependency: {name}")
+            raise ValueError(f"Unexpected 1.2.0 dependency: {name}")
         files[name] = data
     files["pads.ini"] = (ROOT / "pads/pads.ini").read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8")
     files["pads.default.ini"] = files["pads.ini"]
@@ -111,7 +114,7 @@ def build_payload(payload_path: Path, stock_path: Path, patched_path: Path) -> N
         raise ValueError("Expected the supported stock executable and a larger patched build")
     patched_hash = hashlib.sha256(patched).digest()
     if patched_hash.hex() != PATCH_SHA256:
-        raise ValueError("This setup requires the verified 1.1.0 local co-op build")
+        raise ValueError("This setup requires the verified 1.2.0 local co-op build")
     for platform in ("xbox", "playstation"):
         atlas = (ROOT / "assets" / platform / "buttons.bgra").read_bytes()
         if not atlas or atlas not in patched:
@@ -151,9 +154,10 @@ def verify_xp_pe(exe_path: Path) -> None:
         if dll not in ALLOWED_XP_DLLS:
             raise AssertionError(f"Forbidden non-XP / CRT DLL import detected: {dll}")
     info = pe.VS_FIXEDFILEINFO[0]
-    assert info.FileVersionMS == info.ProductVersionMS == 0x10001
+    assert info.FileVersionMS == info.ProductVersionMS == 0x10002
     assert info.FileVersionLS == info.ProductVersionLS == 0
     assert not (info.FileFlags & 2), "Unexpected prerelease flag"
+    assert pe.get_overlay_data_start_offset() is None, "Private volume cannot be published"
     assert opt.CheckSum == pe.generate_checksum()
     pe.close()
     sha = hashlib.sha256(exe_path.read_bytes()).hexdigest()
@@ -171,6 +175,8 @@ def main() -> int:
     parser.add_argument("patched", type=Path)
     parser.add_argument("--pads", type=Path, help="Verified x86 modules and SDL3/Opus notices")
     parser.add_argument("--output", type=Path, default=OUTPUT_EXE)
+    parser.add_argument("--personal", type=Path, nargs=3, metavar=("MAIN","EN_BASE","ES_BASE"),
+                        help="Embed both verified local banks and the two private sets of text indexes")
     args = parser.parse_args()
     compiler = shutil.which("i686-w64-mingw32-clang++")
     windres = shutil.which("i686-w64-mingw32-windres")
@@ -181,7 +187,12 @@ def main() -> int:
         output = args.output.resolve()
         if output in (args.stock.resolve(), args.patched.resolve()):
             parser.error("Output must be separate from both game files")
-        build(Path(directory), args.stock, args.patched, output, compiler, windres, pads)
+        if args.personal:
+            language_bundle.personal_text(*args.personal[1:])
+        core = Path(directory)/"core.exe" if args.personal else output
+        build(Path(directory), args.stock, args.patched, core, compiler, windres, pads)
+        if args.personal:
+            language_bundle.embed(core, output, *args.personal)
     return 0
 
 
@@ -197,6 +208,7 @@ def build(work: Path, stock: Path, patched: Path, output: Path, compiler: str, w
     print("1. Packing and compressing payload...")
     build_payload(payload_bin, stock, patched)
     write_bundle(work, resources, pads)
+    language_bundle.emit(work)
 
     print("2. Compiling Win32 resources (manifest + compressed payload)...")
     subprocess.run(

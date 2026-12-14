@@ -964,6 +964,81 @@ def test_pad_options(path):
         assert prefs==15
     print("PASS: native Controls and pause, all toggles, hardware filtering and hot-unplug")
 
+def test_pair_routing(path):
+    """Exercise both orders on the compiled adapter, including identical product IDs."""
+    from build_input_test import MENU_DATA_OFFSET
+    for host,guest in ((1,2),(2,1),(6,7),(7,6),(1,6),(6,1),(4,9),(9,4)):
+        g=GuestKeyboard(path)
+        base=g.arena+MENU_DATA_OFFSET
+        state=g.source
+        desktop=base+ARMORY_OFFSET+0x207200
+        bridge=base+ARMORY_OFFSET+0x207400
+        xbox,sony=state+0x8100,state+0x8110
+        online={host,guest}
+        samples={}
+        def bit(slot):
+            return 1<<(slot-(1 if slot<5 else 2))
+        def packet(slot):
+            buttons,forward=samples.get(slot,(0,0))
+            return struct.pack('<IHBBhhhh',1,buttons,0,0,0,forward,0,0)
+        def driver(cpu,addr,size,user):
+            sp=cpu.reg_read(UC_X86_REG_ESP)
+            a,b,c=(g.word(sp+k) for k in (4,8,12))
+            if addr==xbox:
+                status=0 if a+1 in online else 1167
+                if not status: cpu.mem_write(b,packet(a+1))
+            elif a==1:
+                status=0
+                cpu.mem_write(c,bytes(116*4))
+                for slot in online:
+                    if slot<6: continue
+                    status|=1<<(slot-6)
+                    cpu.mem_write(c+116*(slot-6),packet(slot)+struct.pack('<IIII',100+slot,7,0x054c,0x0ce6))
+            else:
+                status=1
+            cpu.reg_write(UC_X86_REG_EAX,status)
+            cpu.reg_write(UC_X86_REG_EIP,g.word(sp))
+            cpu.reg_write(UC_X86_REG_ESP,sp+(12 if addr==xbox else 4))
+        for cb in (xbox,sony):g.cpu.hook_add(UC_HOOK_CODE,driver,begin=cb,end=cb)
+        g.put(state,xbox)
+        g.put(bridge,sony)
+        g.put(state+116,sum(bit(s) for s in online if s<5))
+        def menu(flags,p2=0):
+            g.put(state+164,0)
+            return g.call(g.entry,0,0,0,state,p2,16,0xa0000002|flags,0)
+        menu(0)
+        samples[host]=(0x4000,0)
+        menu(0)
+        assert g.word(state+56)==host
+        g.put(desktop+8,host)
+        samples[host]=samples[guest]=(0x1000,0)
+        assert (menu(1025)>>8)&255==bit(guest)
+        samples.clear()
+        menu(1025,guest)
+        g.put(base+40,guest)
+        def move(p2,active=True):
+            cmd=g.command+int(p2)*0x100
+            g.cpu.mem_write(cmd,bytes(64))
+            g.put(cmd,123)
+            flags=4 if p2 else 0x80000008 if active else 0x80000000
+            g.call(g.entry,cmd,cmd+64,cmd+80,state,guest,16,flags,0)
+            return struct.unpack('<b',g.cpu.mem_read(cmd+28,1))[0]
+        samples[guest]=(0,-32768)
+        g.put(state+56,0)
+        assert move(False,False)==0, "P2 reached P1 during level loading"
+        assert move(False)==0 and g.word(state+56)==host
+        samples[host]=(0,32767)
+        assert (move(True),move(False))==(-127,127)
+        assert (g.word(state+188),g.word(state+192))==(guest,host)
+        online.remove(host)
+        assert (move(False),move(True))==(0,-127)
+        online.add(host)
+        if host<5:g.put(state+116,g.word(state+116)|bit(host))
+        assert (move(True),move(False))==(-127,127)
+        online.remove(guest)
+        assert (move(True),move(False))==(0,127)
+    print("PASS: 8 controller pairs, lobby ownership, loading, opposite sticks, unplug and reconnect")
+
 def test_native_pad_bridge(path):
     from build_input_test import MENU_DATA_OFFSET
     g=GuestKeyboard(path)
@@ -1378,6 +1453,63 @@ def test_gamepad_feedback(path):
     frame(1990,2)
     assert calls[-1]==(1,0)
     print("PASS: adaptive dual motors, decay, confirmed reload phases, impact mix and time discontinuity")
+
+
+def test_language_channels(path):
+    """Execute both audio lookups and the translation call sites in the release PE."""
+    from build_input_test import MENU_DATA_OFFSET
+    from index_languages import serialize
+
+    g = Game(path)
+    cpu = g.cpu
+    state = g.arena + MENU_DATA_OFFSET + ARMORY_OFFSET + 0x217000
+
+    def destination(pc):
+        assert cpu.mem_read(pc, 1) == b"\xe8"
+        return pc + 5 + struct.unpack("<i", cpu.mem_read(pc + 1, 4))[0]
+
+    original = 0
+    def stock(cpu, address, size, user):
+        esp = cpu.reg_read(UC_X86_REG_ESP)
+        cpu.reg_write(UC_X86_REG_EAX, original if address == 0x539500 else g.model)
+        cpu.reg_write(UC_X86_REG_EIP, g.word(esp))
+        cpu.reg_write(UC_X86_REG_ESP, esp + 4)
+
+    for address in (0x539500, 0x4ff000):
+        cpu.hook_add(UC_HOOK_CODE, stock, begin=address, end=address)
+    for site in (0x627f8b, 0x628090):
+        for original, choice, expected in ((0, 1, 4), (4, 0, 0)):
+            cpu.mem_write(state+20, bytes([choice]))
+            for name, voice in ((b"sound/voiceovers/dialogue.wav", True),
+                                (b"SOUND\\BATTLECHATTER\\line.wav", True),
+                                (b"sound/music/theme.wav", False),
+                                (b"sound/voiceovers_backup/file.wav", False)):
+                cpu.mem_write(g.stack+0x18, name+b"\0")
+                for active in (0, 3, 4, 7):
+                    g.put(state+12, active)
+                    actual = g.call(destination(site))
+                    assert actual == (expected if voice and active & 4 else original)
+    print("PASS: both native voice lookups, EN and ES routing, music and disabled-channel fallback")
+
+    # Synthetic translations exercise the exact key/source comparison independently of media.
+    for site in (0x46df93, 0x53a8a4, 0x549229, 0x61355f):
+        for channel, key in ((1, b"MENU_TEST"), (2, b"SUBTITLE_TEST"), (2, b"VIDSUBTITLES_TEST")):
+            data = serialize("english", "spanish", 3, [0]*16, {(key,b"Test"):b"Prueba"})
+            pack, pointers = g.source, g.source+512
+            cpu.mem_write(pack, data)
+            g.put(state+36+4, pack)
+            g.put(state+92+4, pointers)
+            g.put(pointers, pack+data.index(b"Prueba"))
+            g.put(g.model, g.model+32)
+            g.put(g.model+4, g.model+64)
+            cpu.mem_write(g.model+64, key+b"\0")
+            for active, text in ((channel, b"Test"), (3-channel, b"Test"), (channel, b"Different")):
+                cpu.mem_write(state+17, bytes([active == 1, active == 2]))
+                cpu.mem_write(g.model+32, text+b"\0")
+                g.put(state+12, active)
+                found = g.call(destination(site), 27, g.model+64, 0)
+                assert found == (pointers if active == channel and text == b"Test" else g.model), (hex(site),channel,key,active,text,hex(found),hex(pointers),hex(g.model))
+    print("PASS: independent menu and caption lookups reject mismatched source text")
 
 
 def test_split_labels(path):
@@ -2477,7 +2609,7 @@ def test_prompt_geometry(path):
     print("PASS: aligned binding column, baseline, two inline icons, right anchor and PC fallback")
     import json
     from pathlib import Path
-    folder=Path(__file__).parent/'assets/playstation'
+    folder=Path(__file__).resolve().parents[1]/'assets/playstation'
     catalog=json.loads((folder/'index.json').read_text())
     assert len(catalog)==136 and (folder/'buttons.bgra').read_bytes() in Path(path).read_bytes()
     for a,v in ((pad+116,0x10),(pad+88,1),(pad+16,6),(pad+188,6)):
@@ -2854,10 +2986,12 @@ if __name__ == "__main__":
     test_host_cycle(args.executable)
     test_guest_cycle(args.executable)
     test_pad_options(args.executable)
+    test_pair_routing(args.executable)
     test_native_pad_bridge(args.executable)
     test_desktop_owner(args.executable)
     test_prompt_geometry(args.executable)
     test_compass_and_identity(args.executable)
+    test_language_channels(args.executable)
     test_split_labels(args.executable)
     test_use_reload(args.executable)
     test_keypad_and_arrows(args.executable)

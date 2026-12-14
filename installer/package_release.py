@@ -23,6 +23,7 @@ def checksum(name, data):
 
 def package(setup, pads):
     require(setup.name == "MW3_Native_SplitScreen_Setup.exe", "Use the published setup filename")
+    require(setup.stat().st_size < 64*1024**2, "Unexpected volume in public installer")
     verify_xp_pe(setup)
     files = components(pads)
     binary = setup.read_bytes()

@@ -219,6 +219,28 @@ int main(int argc,char** argv) {
     CHECK(!s1.motors && !ports[0].trigger);
     detach(d); detach(other);
     SDL_DetachVirtualJoystick(a); SDL_DetachVirtualJoystick(b);
+    // Start a new session without the old Edge port reservation.
+    for (auto& id:reservations) id=0;
+    a=simulate(s1,0x09cc); b=simulate(s2,0x09cc);
+    SDL_UpdateGamepads();
+    attach(a,now); attach(b,now);
+    CHECK(a!=b && d.handle && other.handle && d.f.model==DS4v2 && other.f.model==DS4v2);
+    first=SDL_GetGamepadJoystick(d.handle);
+    second=SDL_GetGamepadJoystick(other.handle);
+    CHECK(SDL_SetJoystickVirtualAxis(first,SDL_GAMEPAD_AXIS_LEFTY,-32768));
+    CHECK(SDL_SetJoystickVirtualAxis(second,SDL_GAMEPAD_AXIS_LEFTY,32767));
+    SDL_UpdateGamepads();
+    tick(GetTickCount(),false);
+    CHECK(MW3Pads(Read,abi,frames)==3 && frames[0].instance!=frames[1].instance);
+    CHECK(frames[0].pad.leftY>32000 && frames[1].pad.leftY< -32000);
+    const auto kept=frames[1].instance;
+    CHECK(SDL_DetachVirtualJoystick(frames[0].instance));
+    SDL_UpdateGamepads();
+    tick(GetTickCount(),false);
+    CHECK(MW3Pads(Read,abi,frames)==2 && frames[1].instance==kept);
+    detach(other);
+    SDL_DetachVirtualJoystick(kept);
+    puts("PASS: two identical DS4 pads, separate sticks, stable surviving instance");
     SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
     puts("PASS: hotplug, surviving seat, no stale effects on rejoin");
 }

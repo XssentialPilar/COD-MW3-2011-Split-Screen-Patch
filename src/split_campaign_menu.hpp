@@ -16,8 +16,8 @@ bool build(MenuStorage& s,const Byte* source) {
     const auto* back=appendScript(s,returnToJoin);
     s.campaignBack=appendScript(s,"\"close\" \"self\" ; \"open\" \"main_campaign\" ; ");
     s.campaignNext=appendScript(s,"\"close\" \"self\" ; \"open\" \"mw3_cp_mission\" ; ");
-    s.campaignMission=cloneTextPanel(s,source,"mw3_cp_mission","CAMPAIGN - SPLIT SCREEN",
-        "BLACK TUESDAY","BACK",start,back,back);
+    s.campaignMission=cloneTextPanel(s,source,"mw3_cp_mission",tr("CAMPAIGN - SPLIT SCREEN"),
+        tr("BLACK TUESDAY"),tr("BACK"),start,back,back);
     return start && back && s.campaignBack && s.campaignNext && s.campaignMission && s.guestContinue;
 }
 void bind(MenuStorage& s,bool campaign) {
@@ -51,7 +51,7 @@ bool install(MenuStorage& s,Byte* menu) {
             if (!open) return false;
             field<const HandlerSet*>(part,itemAction)=open;
         }
-        if (i==19 && (!setLabel(s,part,newLabel) || !menu_pulse::splitTitle(s,part,from,to))) return false;
+        if (i==19 && (!setLabel(s,part,tr("SPLIT SCREEN")) || !menu_pulse::splitTitle(s,part,from,to))) return false;
         s.campaignItems[i]=part;
     }
     field<const Byte**>(menu,menuItems)=s.campaignItems;

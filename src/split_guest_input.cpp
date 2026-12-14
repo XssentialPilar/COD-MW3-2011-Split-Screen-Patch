@@ -5,7 +5,7 @@
 // - Completely decoupled Player 2 input (Gamepad or NumLock-immune Keyboard without ever bleeding into P1)
 
 #include "split_local_menu.h"
-#include "pads/pad_api.h"
+#include "../pads/pad_api.h"
 using U32 = unsigned int;
 using U16 = unsigned short;
 using U8 = unsigned char;
@@ -960,14 +960,21 @@ void handleP1Gamepad(Command* command, float* viewAngles, const float* deltaAngl
     const bool splitActive = (flags & 8u) != 0;
     const U32 reservedP2 = ((p2AdmittedPad >= 1u && p2AdmittedPad <= 4u) ||
                             (p2AdmittedPad >= 6u && p2AdmittedPad <= 9u))
-                           ? p2AdmittedPad : (splitActive ? input->padSlot : 0u);
-    if (splitActive && reservedP2 != 0u && input->p1PadSlot == reservedP2) {
+                           ? p2AdmittedPad : (splitActive && !p2AdmittedPad ? input->padSlot : 0u);
+    // Admission happens before the engine switches to two clients. Keep P2
+    // reserved through that transition, including the first command frame.
+    if (reservedP2 && input->p1PadSlot == reservedP2) {
         input->p1PadSlot = 0u;
     }
+#if MENU_DATA_ADDRESS
+    const U32 preferred=local_menu::desktop().host;
+    if (splitActive && p2AdmittedPad && preferred && preferred!=reservedP2 && !input->p1PadSlot)
+        input->p1PadSlot=preferred;
+#endif
 
     PadState pad{};
     bool havePad = false;
-    if (input->p1PadSlot && (!splitActive || input->p1PadSlot != reservedP2)) {
+    if (input->p1PadSlot) {
         havePad = pollUnifiedSlot(*input, input->p1PadSlot, pad);
         if (!havePad) input->p1PadSlot = 0;
     }
@@ -975,7 +982,7 @@ void handleP1Gamepad(Command* command, float* viewAngles, const float* deltaAngl
         static const U32 scanOrder[8] = {1u, 2u, 3u, 4u, 6u, 7u, 8u, 9u};
         for (U32 i = 0; i < 8u; ++i) {
             const U32 slot = scanOrder[i];
-            if (splitActive && slot == reservedP2) continue;
+            if (slot == reservedP2) continue;
             PadState cand{};
             if (pollUnifiedSlot(*input, slot, cand) && padHasActivity(cand)) {
                 // In a directly launched local match, Start claims the free guest seat.
@@ -1000,7 +1007,9 @@ void handleP1Gamepad(Command* command, float* viewAngles, const float* deltaAngl
     }
 #if MENU_DATA_ADDRESS
     auto& hostDevice=*reinterpret_cast<U32*>(HOST_PAD_ACTIVE);
-    if (padHasActivity(pad) || local_menu::guestPC()) hostDevice=input->p1PadSlot;
+    if (padHasActivity(pad) || local_menu::guestPC() ||
+        (splitActive && reservedP2 && preferred==input->p1PadSlot && !input->hostCommandOwner))
+        hostDevice=input->p1PadSlot;
     else if (!uiOpen && command && ((command->buttons & ~0x400000u) || command->forward ||
              command->right || (viewAngles && (viewAngles[0]!=local_menu::desktop().pitch ||
                                                 viewAngles[1]!=local_menu::desktop().yaw))))
@@ -1079,13 +1088,13 @@ U32 handleMenuGamepad(GuestInput* input, U32 p2AdmittedPad, U32 flags) {
     // now idle pad is available to J2, even with several pads connected.
     if (waiting && !(flags & 1024u)) input->p1PadSlot=0;
 #if MENU_DATA_ADDRESS
-    if (waiting && (flags & 1024u) && local_menu::desktop().host)
+    if ((flags & 1024u) && local_menu::desktop().host)
         input->p1PadSlot=local_menu::desktop().host;
 #endif
     const U32 reservedP2 = ((p2AdmittedPad >= 1u && p2AdmittedPad <= 4u) ||
                             (p2AdmittedPad >= 6u && p2AdmittedPad <= 9u))
                            ? p2AdmittedPad : (splitActive && !waiting && !p2AdmittedPad ? input->padSlot : 0u);
-    if ((splitActive || suppressJoinPad || (flags&256u)) && reservedP2 && input->p1PadSlot==reservedP2) {
+    if (reservedP2 && input->p1PadSlot==reservedP2) {
         input->p1PadSlot = 0u;
     }
 
@@ -1124,7 +1133,7 @@ U32 handleMenuGamepad(GuestInput* input, U32 p2AdmittedPad, U32 flags) {
         if (!focused || !uiActive) continue;
         if (suppressJoinPad && !p2AdmittedPad && (slot!=input->p1PadSlot || !(flags&1024u)) && menuGesture(cand))
             waitingActivity|=1u<<i;
-        if ((splitActive || suppressJoinPad || (flags&256u)) && slot == reservedP2) {
+        if (slot == reservedP2) {
             activeGuest = cand;
             continue;
         }
@@ -1138,11 +1147,15 @@ U32 handleMenuGamepad(GuestInput* input, U32 p2AdmittedPad, U32 flags) {
     }
 
     if (focused && uiActive && !haveP1) input->p1PadSlot=0;
-    if (candidateSlot && (!haveP1 || (choosingHost && !menuGesture(activeP1)))) {
+    if (candidateSlot && (!haveP1 || (choosingHost && !(flags&1024u) && !menuGesture(activeP1)))) {
         if (candidateSlot!=input->p1PadSlot) input->p1MenuPrevNav=0;
         input->p1PadSlot = candidateSlot;
         activeP1 = candidate;
         haveP1 = true;
+#if MENU_DATA_ADDRESS
+        if (p2AdmittedPad && p2AdmittedPad!=5 && (splitActive || suppressJoinPad || (flags&256u)))
+            local_menu::desktop().host=candidateSlot;
+#endif
     }
     // The guest can navigate common lobbies, but must never take over a
     // host-owned pause screen, shop or in-game command stream.

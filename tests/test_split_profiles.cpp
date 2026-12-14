@@ -5,7 +5,7 @@
 #include <cstdio>
 #include <stdexcept>
 #define PROFILE_STORE_TEST
-#include "split_profile_store.hpp"
+#include "../src/split_profile_store.hpp"
 
 namespace split_profiles {
 void* testImport(U address) {

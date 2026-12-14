@@ -1,8 +1,8 @@
-# MW3 Native Split Screen · 1.1.0
+# MW3 Native Split Screen · 1.2.0
 
 Play *Call of Duty: Modern Warfare 3* (2011) with a second player on one Windows PC. Both players share a match, with separate cameras, controls, HUDs and Survival balances.
 
-**[Download the Windows installer](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.1.0/MW3_Native_SplitScreen_Setup.exe)** · [Offline ZIP](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.1.0/MW3_Native_SplitScreen_1.1.0.zip) · [SHA-256 checksums](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.1.0/SHA256SUMS.txt) · [Release notes](docs/releases/v1.1.0.md)
+**[Download the Windows installer](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.2.0/MW3_Native_SplitScreen_Setup.exe)** · [Offline ZIP](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.2.0/MW3_Native_SplitScreen_1.2.0.zip) · [SHA-256 checksums](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.2.0/SHA256SUMS.txt) · [Release notes](docs/releases/v1.2.0.md)
 
 ![Player 1 sees the teammate by the café while Player 2 looks across the Resistance courtyard](docs/images/resistance-team-graded.png)
 
@@ -14,11 +14,35 @@ Play *Call of Duty: Modern Warfare 3* (2011) with a second player on one Windows
 2. Run **MW3_Native_SplitScreen_Setup.exe** and select the folder containing `iw5sp.exe`, `main` and `zone`. The ZIP contains the same installer plus English guides and license notices. Choose either download.
 3. Open **Special Ops → Split Screen** with Player 1's device. Join with **Tab**, **A** or **Cross** on the second device. Choose a profile before continuing to the mode and map. The direct Resistance shortcut skips sign-in.
 
-You can install over v1.0.0 with a valid original backup. Setup applies the new patch to the verified original and checks the result. It preserves profiles, saves and an existing `mw3-pads/pads.ini`. If setup rejects the executable or backup, verify the original game files before retrying.
+You can install over v1.0.0 or v1.1.0 with a valid original backup. Setup applies the new patch to the verified original and checks the result. It preserves profiles, saves and an existing `mw3-pads/pads.ini`. If setup rejects the executable or backup, verify the original game files before retrying.
 
 **To remove the mod**, close MW3 and run `MW3_SplitScreen_Uninstall.exe` from the game folder or use the Windows uninstall entry. Without an installed uninstaller, use the [setup command](#installer-commands). Restoration requires the verified backup.
 
-## What's new in 1.1.0
+## What's new in 1.2.0
+
+### Choose menus, voices and subtitles separately
+
+Open **Options → Languages** in the SP main menu or during play. Change the interface without changing the voices or captions. Solo and local co-op use the same menu. The Languages highlight follows the other rows, and each setting appears only when the game can use a second language.
+
+| Japanese interface and subtitles with Spanish voices | Russian captions in Black Tuesday |
+| --- | --- |
+| ![Options showing the three language settings in Japanese](docs/images/languages-ja.png) | ![A translated subtitle during Black Tuesday](docs/images/gameplay-ru.png) |
+
+*These captures use locally prepared text packs. (MT) marks machine-translated game text.*
+
+| What you want | What you need |
+| --- | --- |
+| Localized mod menus | The patch includes 112 entries in 14 language variants. The active interface and its font determine what you see. |
+| English and Spanish dialogue | A supported English or Spanish installation and the other language's original archives. Choose its **main** folder in the optional voice field. Leave it empty if both sets are present. |
+| Other interface and caption choices | [Prepare matching local indexes and fonts](docs/LANGUAGES.md). Reopen the game after adding files. Use the normal subtitle switch to turn captions on. |
+
+The public installer imports recordings from your own game files. It includes no original MW3 recordings or private text packs. Switching voices affects new dialogue. Audio already playing, cached sounds and movie soundtracks can remain in their original language.
+
+### Choose either controller for either player
+
+Open Split Screen with the device for Player 1, then join with the other device. Xbox and PlayStation work in either order. Two matching controllers need two separate Windows device entries. If a mapper also exposes a virtual copy, keep just one input per physical controller. See [controller setup](pads/README.md) for supported features and limits.
+
+## Profiles, HUD and campaign
 
 ### Player 2 can return with a name and a profile
 
@@ -41,7 +65,7 @@ You can install over v1.0.0 with a valid original backup. Setup applies the new 
 
 The stance indicator temporarily takes the D-pad's place as a player crouches, goes prone or stands. The icon fades back independently in each view. The HUD uses uniform scaling and each viewport's safe area. Menu hit tests follow the corrected layout. Alignment tests cover 4:3, 5:4, 16:10, 16:9, 3440 × 1440, 5120 × 1440 and an odd viewport height.
 
-Player 2 now has independent timers for challenges, performance, unlocks and shop notifications. Late HUD events can appear when the view becomes ready, while expired events are discarded.
+Player 2 has independent timers for challenges, performance, unlocks and shop notifications. Late HUD events can appear when the view becomes ready, while expired events are discarded.
 
 ### Campaign preview · Black Tuesday
 
@@ -80,8 +104,8 @@ Choose **Campaign → Split Screen → Black Tuesday**. This preview checks the 
 ## Package and compatibility
 
 - The offline installer includes the game patch, both controller atlases, MW3Pads with Opus, SDL3, default settings, documentation and notices. `mw3-pads/Prompts-HD.zip` has 99 Xbox and 136 PlayStation icons. Leave it packed. Runtime textures are embedded.
-- Setup defaults to English and retains 12 selectable languages. Custom mod menus are in English. Original game text and voice assets follow your installed game language.
-- Back up all of `players2` when moving profiles. Under `mw3ss_profiles`, `.j2` files hold P2 progress, `.j2ui` stores identity choices and `sticks.cfg` stores sensitivity. Keep account data and device logs private.
+- The Windows setup wizard defaults to English and offers 12 languages. In-game language choices are independent of the wizard. The installer supports one original SP executable hash and recognized upgrades that retain that original backup.
+- Back up all of `players2` when moving profiles. Under `mw3ss_profiles`, `.j2` files hold P2 progress, `.j2ui` stores identity choices and `sticks.cfg` stores sensitivity. `languages.cfg` stores language choices. Keep account data and device logs private.
 - Online play and `iw5mp.exe` are outside the patch. Concurrent purchases on real hardware, additional maps and advanced DualSense and Edge Bluetooth audio and haptics still need verification.
 
 ### File verification
@@ -89,9 +113,9 @@ Choose **Campaign → Split Screen → Black Tuesday**. This preview checks the 
 | File | SHA-256 |
 | --- | --- |
 | Original `iw5sp.exe` | `91948eeeab3338f8855f8d03d26f9f0e934cbcd7f21d26b80211ed4c7d650397` |
-| Patched `iw5sp.exe` | `e8b91b0b426f70794aed81db4080d865312da24a9861de0b0d89323e3874e55c` |
-| Windows setup | `3712287d5819a54656e55e8721b830af6949242dfbb379eb7116f49a69b97133` |
-| Offline ZIP | `09ddc6b03fcb806308148429c9024bb248a2c46fe70b2398bbac3e0d8038febe` |
+| Patched `iw5sp.exe` | `87bbba55db5b3daee4ac8da1748119872767485a4fa60fcacabb687060f2aa08` |
+| Windows setup | `ac7a1c77f6a14267179203447830d7138d518df30ee58ad5101bea454b71f1e1` |
+| Offline ZIP | `d19cb660c76a8fce6b4a0c1cef4afd51a0d9f8b44dc53dd6ac6b720e9ee5a75d` |
 
 Check a download with `Get-FileHash -Algorithm SHA256 .\MW3_Native_SplitScreen_Setup.exe` in PowerShell.
 
@@ -101,13 +125,14 @@ Check a download with `Get-FileHash -Algorithm SHA256 .\MW3_Native_SplitScreen_S
 | --- | --- |
 | `/S /D="path to MW3"` | Silent installation |
 | `/UNINSTALL /S /D="path to MW3"` | Silent restore |
-| `/LOCAL` | Keep shortcut and uninstall changes inside the selected folder |
+| `/AUDIO="path to the other language’s main folder"` | Verify and import missing English or Spanish archives |
+| `/LOCAL` | Requires `/S` and `/D`. Keep shortcut and uninstall changes inside the selected folder |
 | `/LANG=en` | Select es, en, pt, fr, de, it, ru, pl, tr, ja, ko or zh |
 
 ## Source and testing
 
-See [build and test instructions](docs/BUILD.md) and the [player context map](MAPA_CONTEXTO_JUGADORES.md). The source repository contains the patch builder, runtime code, controller module, prompt assets, setup sources and tests. The game executable, private profiles and development sessions are excluded.
+See [build and test instructions](docs/BUILD.md) and the [player context map](docs/PLAYER_CONTEXTS.md). Explore the [runtime and patch tools](src/), [tests](tests/), [controller module](pads/), [assets](assets/) and [installer](installer/). The game executable, private profiles and development sessions are excluded.
 
-**About the screenshots.** Both players received separate scripted controller inputs in a private capture build. Frames came directly from the game at 1920 × 1080 with 4× MSAA, high ambient occlusion, full texture detail and 16× anisotropic filtering requested. The gallery uses a hidden HUD for the wide shots and crops from actual menus and gameplay for UI details. The edits adjust tone, saturation and sharpness. The linked originals preserve both views. Capture and scripted input are disabled in the release.
+**About the screenshots.** The two language examples are original 1920 × 1200 game frames. For the earlier split-screen gallery, both players received separate scripted controller inputs in a private capture build. Frames came directly from the game at 1920 × 1080 with 4× MSAA, high ambient occlusion, full texture detail and 16× anisotropic filtering requested. The gallery uses a hidden HUD for the wide shots and crops from actual menus and gameplay for UI details. The edits adjust tone, saturation and sharpness. The linked originals preserve both views. Capture and scripted input are disabled in the release.
 
 This is an unofficial community mod. It requires your own compatible copy of the game.

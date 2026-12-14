@@ -1,6 +1,6 @@
 # Player contexts and local co-op
 
-These engineering notes cover the fixed-base x86 game build identified in the [README](README.md#file-verification). Addresses and structure offsets are hexadecimal unless stated otherwise. For current entry points and layout calculations, use [the patch builder](build_input_test.py) and [player bindings](iw5_player_bindings.py). The original [development measurements](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/blob/e891c19c44cac2a621d53697bda422ec07f84f90/MAPA_CONTEXTO_JUGADORES.md) remain available in the project history.
+These engineering notes cover the fixed-base x86 game build identified in the [README](../README.md#file-verification). Addresses and structure offsets are hexadecimal unless stated otherwise. For current entry points and layout calculations, use [the patch builder](../src/build_input_test.py) and [player bindings](../src/iw5_player_bindings.py). The original [development measurements](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/blob/e891c19c44cac2a621d53697bda422ec07f84f90/MAPA_CONTEXTO_JUGADORES.md) remain available in the project history.
 
 ## Local clients
 
@@ -37,11 +37,11 @@ The Special Ops sign-in flow and explicit local split request control admission.
 
 Each player has 64 commands of `40` bytes starting at `cl + 70` with the counter at `+1070`. Re-admission at `515FBC` discards pending P2 commands from a previous match while preserving the input assignment. At `44CA30`, publication uses the logical seat for sensitivity, selected items, view movement and pending input. The call at `44CADE` receives the corresponding view. The physical renderer queue stays under engine control at `4F7F70`.
 
-Shared number pad bindings use scan codes independently of NumLock. Device ownership survives navigation and pause. A disconnect releases stale button states and feedback. A neutral command keeps the player's own selected item. See [input](split_guest_input.cpp), [controller settings](split_pad_controls.hpp) and [pause ownership](split_pause.hpp).
+Shared number pad bindings use scan codes independently of NumLock. Device ownership survives navigation and pause. A disconnect releases stale button states and feedback. A neutral command keeps the player's own selected item. See [input](../src/split_guest_input.cpp), [controller settings](../src/split_pad_controls.hpp) and [pause ownership](../src/split_pause.hpp).
 
 ## Presentation and movement
 
-Each scene occupies its half-height viewport. A pair is presented once. P2 receives the extra row on odd heights. Multisampled surfaces require a complete resolve before the compositor copies the visible rows. Full-size post-processing allocations remain. Each listener contributes to the mixed output through [spatial audio](split_spatial_audio.cpp).
+Each scene occupies its half-height viewport. A pair is presented once. P2 receives the extra row on odd heights. Multisampled surfaces require a complete resolve before the compositor copies the visible rows. Full-size post-processing allocations remain. Each listener contributes to the mixed output through [spatial audio](../src/split_spatial_audio.cpp).
 
 The renderer projects local state at `4B9030` and writes the graphical pose at `430050`. It shows the teammate in the other view and excludes the camera owner. Skeleton translation from `refdef + 4C` must be consistent between the calculation at `433769` and the renderer at `4C17CC`. Camera position stays per view at `refdef + 18`.
 
@@ -57,7 +57,7 @@ Each player keeps four body poses. Interpolation uses the observing camera's pre
 
 ### Earlier Resistance measurements
 
-These historical measurements describe specific diagnostic sessions. They are not performance guarantees for 1.1.0. The playable package excludes scripted test input and capture instrumentation.
+These historical measurements describe specific diagnostic sessions. They are not performance guarantees for 1.2.0. The playable package excludes scripted test input and capture instrumentation.
 
 | Measurement at 1920 × 1200 | Before | After |
 | --- | --- | --- |
@@ -79,7 +79,7 @@ The x86 timing replay used 3,060 timestamp pairs at constant speed and 20 Hz phy
 
 ## HUD, pause and shops
 
-Each view has two private 108-byte placement structures. Safe areas and inverse hit tests use the same uniform scale. Outside a scoped draw the engine uses the original structures. [Compass drawing](split_compass.hpp) follows the final on-screen arc. Each controller's stance indicator holds for up to 1,750 ms, then fades over 350 ms. The keyboard path retains the native timer.
+Each view has two private 108-byte placement structures. Safe areas and inverse hit tests use the same uniform scale. Outside a scoped draw the engine uses the original structures. [Compass drawing](../src/split_compass.hpp) follows the final on-screen arc. Each controller's stance indicator holds for up to 1,750 ms, then fades over 350 ms. The keyboard path retains the native timer.
 
 P2 receives a private set of menu windows and transitions at map load. The interface counter at `+A38` publishes the list at `+38` after reconstruction. The priority byte at `menuData + D0` determines stacking. Pause blur stays on the main interface. Prompt graphics follow the active device without moving click targets.
 
@@ -89,12 +89,12 @@ The pause owner at `SPLIT_MENU_OWNER + 20` determines rank, XP and expression-ca
 
 - The host profile transaction safeguards the active main file and groups 0_0, 0_5 and 0_6 plus their backups. Profile switches validate a complete generation and keep a recovery journal.
 - P2 loads an independent `2000`-byte bank keyed by local account and stable profile ID. A fresh bank copies only the first eight bytes of the schema. An explicit guest is temporary. The direct map route retains the active profile fallback.
-- A checksummed `.j2ui` file stores aliases, soldier choices and the last selection. Progress lives in `.j2`. Invalid or inaccessible state must not overwrite existing records. [Guest persistence](split_guest_profile.hpp) retries dirty records and checks identity before changing banks.
+- A checksummed `.j2ui` file stores aliases, soldier choices and the last selection. Progress lives in `.j2`. Invalid or inaccessible state must not overwrite existing records. [Guest persistence](../src/split_guest_profile.hpp) retries dirty records and checks identity before changing banks.
 - Server state at `1E006C8 + player × 3E78` supplies XP, challenges and balances. Updates at `4DDAD5` and `4DEB8C` mark guest data for saving. Expressions at `6147EA` and `61491A` follow the drawing or shopping player. Entries at `617D21` and `617D8C` separate the generation, frame and result.
 - P2 uses the UI clock for balance, challenge, performance, unlock and armory notifications. Late HUD fragments are consumed once. Wave and remaining enemy counts describe the shared match.
 
 ## Campaign preview
 
-[Campaign handoff](split_campaign.hpp) keeps script-owned actors and local players distinct. Wait for playable control, validate the floor and standing clearance, then check the path before transfer. Do not keep recentering the second player. When a mission retires an actor, release that reference without replacing the playable body. A restored checkpoint retains its existing player state. [Pose handling](split_campaign_pose.cpp) scopes upper-body rotation and cached bones to the local player. A separate temporary bank keeps campaign state out of Special Ops saves.
+[Campaign handoff](../src/split_campaign.hpp) keeps script-owned actors and local players distinct. Wait for playable control, validate the floor and standing clearance, then check the path before transfer. Do not keep recentering the second player. When a mission retires an actor, release that reference without replacing the playable body. A restored checkpoint retains its existing player state. [Pose handling](../src/split_campaign_pose.cpp) scopes upper-body rotation and cached bones to the local player. A separate temporary bank keeps campaign state out of Special Ops saves.
 
-See [build and test instructions](docs/BUILD.md) for repeatable checks.
+See [build and test instructions](BUILD.md) for repeatable checks.

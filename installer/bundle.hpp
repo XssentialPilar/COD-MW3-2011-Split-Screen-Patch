@@ -109,6 +109,8 @@ static const wchar_t backup_name[] = L"mw3_splitscreen_backup";
 static const wchar_t pads_name[] = L"mw3-pads";
 static const wchar_t game_name[] = L"iw5sp.exe";
 
+#include "media.hpp"
+
 static bool install_files(HWND window, const wchar_t* target, const wchar_t* backup_dir,
                           bool restore_assets, bool include_uninstaller) {
     HRSRC resource = FindResourceW(g_app.hInst, MAKEINTRESOURCEW(RES_PAYLOAD_ID), RT_RCDATA);
@@ -137,7 +139,7 @@ static bool install_files(HWND window, const wchar_t* target, const wchar_t* bac
               inflate_raw(bytes + sizeof(header), size - sizeof(header), result, header.patched_size, &count) &&
               count == header.patched_size;
 
-    static Change changes[sizeof(components)/sizeof(components[0]) + 4]; // bitmaps, uninstaller, game
+    static Change changes[sizeof(components)/sizeof(components[0]) + media_changes + 4]; // bitmaps, uninstaller, game
     mw3_memset(changes, 0, sizeof(changes));
     int n = 0;
     const bool had_pads = dir_exists(pads), had_originals = dir_exists(originals);
@@ -157,6 +159,7 @@ static bool install_files(HWND window, const wchar_t* target, const wchar_t* bac
         ok = change.prepare(pads, item.name, originals) && unpack(item, change);
         post_prog(window, 15 + n * 4);
     }
+    if (ok) ok = stage_media(window,target,backup_dir,changes,n);
     if (ok && restore_assets) {
         const wchar_t* assets[] = {L"splash.bmp", L"logo.bmp"};
         for (auto name : assets) {
@@ -175,10 +178,8 @@ static bool install_files(HWND window, const wchar_t* target, const wchar_t* bac
         path_join(path, MAX_PATH, target, uninstaller);
         ok = length && length < MAX_PATH;
         if (ok && lstrcmpiW(self, path)) {
-            uint8_t digest[32];
             Change& change = changes[n++];
-            ok = change.prepare(target, uninstaller) && CopyFileW(self, change.staged, FALSE) &&
-                 hash_file(self, digest) && matches(change.staged, digest);
+            ok = change.prepare(target, uninstaller) && stream_part(self,0,core_size(),change.staged,nullptr);
         }
     }
     if (ok) {
@@ -229,7 +230,7 @@ static bool restore_files(const wchar_t* target) {
             if (!MoveFileExW(saved, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) ok = false;
         } else if (file_exists(path) && !DeleteFileW(path)) ok = false;
     }
-    if (!ok || !DeleteFileW(backup)) return false;
+    if (!ok || !remove_media(target,backup_dir) || !DeleteFileW(backup)) return false;
     RemoveDirectoryW(originals);
     RemoveDirectoryW(backup_dir);
     RemoveDirectoryW(pads);
@@ -278,7 +279,7 @@ static bool links_to(const wchar_t* path, const wchar_t* target) {
 static void remove_links(const wchar_t* dir, const wchar_t* target) {
     for (int i = 0; i < LANG_COUNT; ++i) {
         const wchar_t* names[] = {g_langs[i].sc_menu_name, g_langs[i].sc_direct_name};
-        const wchar_t* suffixes[] = {L".lnk", alt_link_suffix, L" (1.0.0).lnk"};
+        const wchar_t* suffixes[] = {L".lnk", alt_link_suffix, L" (1.1.0).lnk", L" (1.0.0).lnk"};
         for (auto name : names) {
             for (auto suffix : suffixes) {
                 wchar_t link[MAX_PATH * 2];

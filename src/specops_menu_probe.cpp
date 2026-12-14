@@ -5,7 +5,7 @@
 // - Native Xbox (XInput) + PlayStation (DS3/DS4/DualSense via winmm) + Keyboard (Tab) join support
 #include "split_profile_store.hpp"
 #include "split_local_menu.h"
-#include "pads/pad_api.h"
+#include "../pads/pad_api.h"
 
 using U32 = unsigned int;
 using U16 = unsigned short;
@@ -274,7 +274,7 @@ static_assert(sizeof(MenuStorage) <= SPLIT_MENU_OFFSET);
 
 constexpr char newButtonName[] = "SPECOPS_BUTTON_LIST_SPLIT";
 constexpr char soloButtonName[] = "SPECOPS_BUTTON_LIST_2";
-constexpr char newLabel[] = "SPLIT SCREEN";
+
 constexpr char currentRow[] = "ui_buttonNavGroupCurrent";
 constexpr char selection[] = "ui_swf_selection";
 constexpr char actionScript[] =
@@ -360,6 +360,8 @@ char* appendText(char* dst, const char* src) {
     *dst = 0;
     return dst;
 }
+
+#include "split_languages.hpp"
 
 char* appendUint(char* dst, U32 v) {
     char tmp[16];
@@ -653,30 +655,30 @@ void refreshProfileLabels(MenuStorage& storage) {
     if (storage.selectedIdx >= storage.profDb.count) storage.selectedIdx = 0;
     const ProfileEntry& cur = storage.profDb.entries[storage.selectedIdx];
 
-    char* p = appendText(storage.lblStatusBuf, "ACTIVE: ");
+    char* p = appendText(storage.lblStatusBuf, tr("ACTIVE: "));
     for (U32 i=0;i<storage.profDb.count;++i) {
         const auto& active=storage.profDb.entries[i];
         if (active.id!=storage.profDb.activeId) continue;
         p=appendText(p,active.name);
-        appendText(p,active.hasStatFile ? "  [SAVED]" : "  [NEW PROFILE]");
+        appendText(p,active.hasStatFile ? tr("  [SAVED]") : tr("  [NEW PROFILE]"));
         break;
     }
 
-    if (storage.profileIoFailed) appendText(storage.lblStatusBuf,"SAVE UNAVAILABLE");
-    p = appendText(storage.lblUseBuf, "USE PROFILE: ");
+    if (storage.profileIoFailed) appendText(storage.lblStatusBuf,tr("SAVE UNAVAILABLE"));
+    p = appendText(storage.lblUseBuf, tr("USE PROFILE: "));
     appendText(p, cur.name);
 
-    p = appendText(storage.lblSwitchBuf, "CHANGE PROFILE (");
+    p = appendText(storage.lblSwitchBuf, tr("CHANGE PROFILE ("));
     p = appendUint(p, storage.selectedIdx + 1u);
     p = appendText(p, " / ");
     p = appendUint(p, storage.profDb.count);
     appendText(p, ")");
 
     if (storage.deleteConfirmArmed) {
-        p = appendText(storage.lblDeleteBuf, "CONFIRM DELETE: ");
+        p = appendText(storage.lblDeleteBuf, tr("CONFIRM DELETE: "));
         appendText(p, cur.name);
     } else {
-        appendText(storage.lblDeleteBuf, "DELETE SELECTED PROFILE");
+        appendText(storage.lblDeleteBuf, tr("DELETE SELECTED PROFILE"));
     }
 
     storage.profDisp.statusLabel->data = reinterpret_cast<U32>(storage.lblStatusBuf);
@@ -1076,9 +1078,9 @@ Byte* buildHostPicker(MenuStorage& s,const Byte* source) {
     const auto* create=appendScript(s,actNewScript);
     const auto* erase=appendScript(s,actDelScript);
     if (!use || !next || !options || !create || !erase) return nullptr;
-    auto* host=cloneTextPanel(s,source,"mw3_so_host","CHANGE PROFILE","Use","Change",use,next,s.closePanel);
-    s.profileOptions=cloneTextPanel(s,source,"mw3_so_options","LOCAL PROFILES",
-        "Create profile","Delete profile",create,erase,s.closePanel);
+    auto* host=cloneTextPanel(s,source,"mw3_so_host",tr("CHANGE PROFILE"),tr("Use"),tr("Change"),use,next,s.closePanel);
+    s.profileOptions=cloneTextPanel(s,source,"mw3_so_options",tr("LOCAL PROFILES"),
+        tr("Create profile"),tr("Delete profile"),create,erase,s.closePanel);
     if (!host || !s.profileOptions) return nullptr;
     auto** items=field<Byte**>(host,menuItems);
     auto** edit=field<Byte**>(s.profileOptions,menuItems);
@@ -1091,7 +1093,7 @@ Byte* buildHostPicker(MenuStorage& s,const Byte* source) {
         field<Byte*>(items[i],itemParent)=host;
     }
     field<const HandlerSet*>(items[14],itemAction)=options;
-    if (!setLabel(s,items[15],"Profile options")) return nullptr;
+    if (!setLabel(s,items[15],tr("Profile options"))) return nullptr;
     field<U32>(host,menuItemCount)=16;
     auto token=[](Byte* item) { return const_cast<Token*>(field<const Statement*>(item,itemTextExpression)->tokens)+1; };
     s.profDisp={token(items[9]),token(items[11]),token(items[13]),token(edit[11]),token(edit[13])};
@@ -1139,7 +1141,7 @@ bool appendProfileCard(MenuStorage& storage, Byte* menu, Byte** items, U32& coun
         if (guest && part.expressionOffset) {
             if (part.expressionOffset==itemTextExpression) {
                 field<const Statement*>(item,itemTextExpression)=field<const Statement*>(labelTemplate,itemTextExpression);
-                const char* value=part.barracksItem==110 ? "Recluta patoso" :
+                const char* value=part.barracksItem==110 ? tr("Rookie") :
                     part.barracksItem==111 ? storage.guestNameText : storage.rankText;
                 auto* token=setLabel(storage,item,value);
                 if (!token) return false;
@@ -1178,6 +1180,7 @@ bool appendProfileCard(MenuStorage& storage, Byte* menu, Byte** items, U32& coun
 
 bool twoLocalClients();
 #include "split_pad_icons.hpp"
+#include "split_language_font.hpp"
 #include "split_menu_prompts.hpp"
 bool menuHasFocus(const MenuStorage&);
 #include "split_identity.hpp"
@@ -1477,8 +1480,8 @@ bool preparePanels(MenuStorage& storage, Byte* context, Byte* root) {
 
     if (!buildRegistrationActions(storage,textSource)) return false;
     auto* profile = buildHostPicker(storage,textSource);
-    auto* join = cloneTextPanel(storage, textSource, "mw3_so_join", "LOCAL PLAYERS",
-                           "CONTINUE", "BACK TO SPECIAL OPS", nullptr, leaveJoin, leaveJoin);
+    auto* join = cloneTextPanel(storage, textSource, "mw3_so_join", tr("LOCAL PLAYERS"),
+                           tr("CONTINUE"), tr("BACK TO SPECIAL OPS"), nullptr, leaveJoin, leaveJoin);
     const GuestDisplay joinGuest = join ? arrangeSignIn(storage,join,rootItems,barracks) : GuestDisplay{};
     if (!joinGuest.menu || !nativeRoom || field<U32>(nativeRoom,menuItemCount)!=189) return false;
     auto* modes=operation_room::modes(storage,source,nativeRoom,textSource,barracks,rootItems,backToJoin);
@@ -1594,6 +1597,7 @@ bool twoLocalClients() {
 #include "split_compass.hpp"
 #include "split_prompt_text.hpp"
 #include "split_pad_controls.hpp"
+#include "split_language_options.hpp"
 #include "split_stock_prompt.hpp"
 void sendMenuReply(U32 seat, const char* reply) {
     reinterpret_cast<void(*)(U32,const char*)>(0x428A70)(seat,reply);
@@ -1796,7 +1800,7 @@ bool onStack(const Byte* menu) {
     return false;
 }
 void refreshGuestCard(MenuStorage& s) {
-    const char* label="GUEST 2";
+    const char* label=tr("GUEST 2");
     U32 id=0;
     for (U32 i=0;i<s.profDb.count && s.profLoaded;++i) {
         if (s.profDb.entries[i].id!=s.guestId) continue;
@@ -1847,10 +1851,12 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
 #endif
     auto& storage = *reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
 
+    languages::initialize();
     // Handle instant sentinel callbacks first
     const char* mname = field<const char*>(menu, 4);
 #ifdef GUEST_INPUT_ADDRESS
-    if (pad_controls::prepare(static_cast<Byte*>(context),menu,mname)) return;
+    bool controls=pad_controls::prepare(static_cast<Byte*>(context),menu,mname);
+    if (languages::prepare(static_cast<Byte*>(context),menu,mname) || controls) return;
 #endif
     if (textEquals(mname,"main_selection") || textEquals(mname,"main_specops") ||
         textEquals(mname,"main_campaign")) {
@@ -1906,7 +1912,7 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
         if (menu == storage.actProfUse) {
             if (onStack(storage.guestSelect)) {
                 if (!identity::commit(storage)) {
-                    appendText(storage.guestChoiceText,"Save failed - Retry");
+                    appendText(storage.guestChoiceText,tr("Save failed - Retry"));
                     return;
                 }
                 refreshGuestCard(storage);
@@ -2069,7 +2075,7 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
             field<const HandlerSet*>(part, itemAction) = appendScript(storage, actionScript);
         }
         if ((i == 0 && !field<const HandlerSet*>(part, itemAction)) ||
-                (i == 3 && (!setLabel(storage, part, newLabel) || !menu_pulse::splitTitle(storage,part)))) {
+                (i == 3 && (!setLabel(storage, part, tr("SPLIT SCREEN")) || !menu_pulse::splitTitle(storage,part)))) {
             storage.status = 0x200 + i;
             return;
         }
@@ -2126,6 +2132,7 @@ extern "C" void poll_specops_join() {
     }
     syncArmory(context,count);
     local_pause::sync(context,count);
+    languages::navigate(topPanel);
     pad_controls::refresh(topPanel,true);
     if (!storage.splitSessionActive && campaign_menu::route()!=campaign_menu::mission) storage.pendingMapInput = 0;
     if (storage.pendingMapInput && count == 0 && storage.joinedPad &&
@@ -2146,7 +2153,7 @@ extern "C" void poll_specops_join() {
         using UnifiedInputFn = U32 (__cdecl *)(void*, void*, void*, void*, U32, U32, U32, void*);
         U32 navFlags = 0xA0000000u | 2u; // menu-wide controller mode + uiOpen
         if (joining && !inRoom) navFlags |= 1u;
-        if (joining && storage.status==4 && storage.prompts && local_menu::desktop().host)
+        if ((joining || storage.joinedPad) && storage.status==4 && local_menu::desktop().host)
             navFlags|=1024u;
         if (baseMap || operation) navFlags|=128u;
         if (inRoom && !joining && !twoLocalClients()) navFlags|=256u;

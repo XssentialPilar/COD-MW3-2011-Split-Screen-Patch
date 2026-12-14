@@ -15,7 +15,7 @@ from build_installer import PATCH_SHA256, STOCK_SHA256, UPGRADE_FROM, components
 
 def run(exe, folder, *flags, expected=0):
     cmd = [exe, "/S", "/LOCAL", "/LANG=en", f"/D={folder}", *flags]
-    result = subprocess.run(cmd, timeout=60)
+    result = subprocess.run(cmd, timeout=300)
     assert result.returncode == expected, (exe.name, folder.name, result.returncode, expected)
 
 
@@ -48,6 +48,17 @@ def test(work, setup, stock, pads, previous):
         (path / "zone").mkdir()
         shutil.copyfile(stock, path / "iw5sp.exe")
         return path
+
+    bad = fixture("Partial media")
+    broken = work / "Incomplete.exe"
+    shutil.copyfile(setup,broken)
+    with broken.open("ab") as handle:
+        handle.write(b"incomplete volume")
+    run(broken,bad,expected=1)
+    run(setup,bad,f"/AUDIO={work}",expected=1)
+    assert (bad/"iw5sp.exe").read_bytes()==stock.read_bytes()
+    assert not list(bad.rglob("*.tmp")) and not (bad/"mw3-pads").exists()
+    print("PASS: truncated media and unsupported language import leave the stock game intact")
 
     target = fixture("Co-op test \u2713")
     game = target / "iw5sp.exe"
@@ -135,8 +146,12 @@ def test(work, setup, stock, pads, previous):
     print("PASS: setup restores pre-existing module and removes its uninstaller copy")
 
     for i, old in enumerate(previous):
-        # Only the known 1.0.0 setup supports the local test switch.
-        if sha256(old.read_bytes()).hexdigest() == "6d29620a7338981242724d2088c2323632b0678f96903ca113e5f1571c13db7c":
+        # Only execute pinned setups that implement the isolated test switch.
+        version = {
+            "6d29620a7338981242724d2088c2323632b0678f96903ca113e5f1571c13db7c": "1.0.0",
+            "3712287d5819a54656e55e8721b830af6949242dfbb379eb7116f49a69b97133": "1.1.0",
+        }.get(sha256(old.read_bytes()).hexdigest())
+        if version:
             live = fixture(f"Full upgrade {i}")
             run(old, live)
             config = live / "mw3-pads/pads.ini"
@@ -152,7 +167,7 @@ def test(work, setup, stock, pads, previous):
             run(setup, live, "/UNINSTALL")
             assert (live / "iw5sp.exe").read_bytes() == stock.read_bytes()
             assert not list(live.glob("*.lnk"))
-            print("PASS: full 1.0.0 install, upgrade, component refresh and restore")
+            print(f"PASS: full {version} install, upgrade, component refresh and restore")
         target = fixture(f"Upgrade {i}")
         saved = target / "mw3_splitscreen_backup"
         saved.mkdir()

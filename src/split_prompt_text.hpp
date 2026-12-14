@@ -156,6 +156,17 @@ void submit(U32 target,const char* text,U32 maxChars,const Byte* font,float x,fl
             float sx,float sy,float rotation,const float* color,Tail... tail) {
     const auto native=reinterpret_cast<void(*)(const char*,U32,const Byte*,float,float,float,float,
         float,const float*,Tail...)>(target);
+    // The stock back hint can be cached before the first menu opens.
+    if (languages::state().ready && (textEquals(text,"Volver ^2ESC^7") || textEquals(text,"Back ^2ESC^7")))
+        text=tr("Back ^2ESC^7");
+    const auto* originalFont=font;
+    font=languages::forText(font,text);
+    if (font!=originalFont && target==0x446d40 && rotation==0 && maxChars>=64) {
+        if (const U32 length=languages::speakerPrefix(text)) {
+            x+=languages::speakerRun(text,length,originalFont,x,y,sx,sy,color,3);
+            text+=length;
+        }
+    }
     Layout layout;
     if (!text || !font || !color || rotation!=0 || sx<=0 || sy<=0 ||
         !layout.measure(target,text,maxChars,font,x,y,sx,sy))

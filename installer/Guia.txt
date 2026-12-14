@@ -1,4 +1,4 @@
-MW3 NATIVE SPLIT SCREEN 1.1.0
+MW3 NATIVE SPLIT SCREEN 1.2.0
 Local co-op for Call of Duty Modern Warfare 3 (2011) on Windows
 
 GET STARTED
@@ -29,6 +29,23 @@ The mw3ss_profiles folder holds local progress (.j2), identity choices
 (.j2ui) and sensitivity (sticks.cfg). The mod saves changed P2 progress
 about every five seconds and on pause. Quit normally. If storage is not
 available, play may be temporary. Never share these files or pads.log.
+
+LANGUAGES
+In Options > Languages, set interface text, voices and subtitles separately.
+Solo and local co-op use the same settings. Only verified choices appear.
+Use the normal subtitle switch to enable captions. Changes affect new lines.
+Cached dialogue and audio embedded in movies may stay in the base language.
+
+For the optional voice field, select the other installation's main folder
+containing the original English or Spanish localized IWD archives. Leave the
+field empty if both sets are already in main or you only want the mod. On
+a verified English or Spanish base, setup checks the banks and adds missing
+files. It stops on a conflict during an explicit import. Personal packages
+with both banks embedded show an inclusion notice instead of a source field.
+The public download contains no game recordings. Original game translations
+and additional text packs require the corresponding local indexes. Restart
+the game after changing files. (MT) identifies machine-translated text.
+Keep languages.cfg with your other local settings.
 
 CHOOSE YOUR CONTROLS
 Two pads      Start with one controller and join with another.

@@ -154,7 +154,7 @@ MENU_JOIN_ENTRY = 0x40
 MENU_DATA_OFFSET = 0x3D400
 MENU_OWNER_OFFSET = 0xE0200  # split_local_menu.h
 ARMORY_OFFSET = MENU_OWNER_OFFSET + 0x4300
-MENU_STORAGE_SIZE = ARMORY_OFFSET + 0x217000  # includes the local identity and controller page
+MENU_STORAGE_SIZE = ARMORY_OFFSET + 0x470000  # includes private runtime language tables and the Options menu
 LOCAL_COUNT_INSTRUCTION = 0x515FBC
 LOCAL_COUNT_IMMEDIATE = 0x515FC2
 INPUT_REGION = (
@@ -382,6 +382,8 @@ def assemble_menu_probe(code_address, data_address, guest_input_address=0,
     sources = Path(__file__).parent
     with tempfile.TemporaryDirectory(prefix="iw5-menu-build-") as temporary:
         temp = Path(temporary)
+        from menu_languages import compile_catalog
+        compile_catalog(sources.parent / "assets/languages.json", temp / "menu_strings.inc")
         code = temp / "menu.o"
         entry = temp / "entry.o"
         script = temp / "layout.ld"
@@ -414,13 +416,13 @@ def assemble_menu_probe(code_address, data_address, guest_input_address=0,
             "clang++", "--target=i686-unknown-none-elf", "-march=i686", "-mno-sse", "-mno-sse2",
             "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-pic",
             "-fno-exceptions", "-fno-rtti", "-fno-stack-protector", "-fshort-wchar",
-            f"-DMENU_DATA_ADDRESS={data_address:#x}", *extra_defs,
+            f"-DMENU_DATA_ADDRESS={data_address:#x}", "-I", str(temp), *extra_defs,
             "-c", str(sources / "specops_menu_probe.cpp"), "-o", str(code),
         ], check=True)
-        tiles = (sources / "assets/xbox/buttons.bgra").resolve()
+        tiles = (sources.parent / "assets/xbox/buttons.bgra").resolve()
         if tiles.stat().st_size != 24 * 4 * sum(n*n for n in (128, 64, 32, 16)):
             raise ValueError("Invalid Xbox prompt tiles")
-        ps = (sources / "assets/playstation/buttons.bgra").resolve()
+        ps = (sources.parent / "assets/playstation/buttons.bgra").resolve()
         catalog = json.loads(ps.with_name("index.json").read_text(encoding="utf8"))
         primary = ("button_color_cross button_color_circle button_color_square button_color_triangle "
                    "3_button_select 3_button_start trigger_l1 trigger_r1 trigger_l2 trigger_r2 button_l3 button_r3 "
@@ -442,7 +444,9 @@ def assemble_menu_probe(code_address, data_address, guest_input_address=0,
                         str(entry), str(code), "-o", str(output)], check=True)
         result = output.read_bytes()
         code_bytes = len(result) - sum(p.stat().st_size for p in (tiles, ps, names))
-    if not 32 <= code_bytes <= 0x22000 or result[:2] != b"\x9c\x60" or result[MENU_JOIN_ENTRY:MENU_JOIN_ENTRY+2] != b"\x9c\x60":
+    # The dynamically sized menu image also contains the localized text and
+    # the pointer table. Keep the code guard separate from the new catalog budget.
+    if not 32 <= code_bytes <= 0x22000 + 0x10000 or result[:2] != b"\x9c\x60" or result[MENU_JOIN_ENTRY:MENU_JOIN_ENTRY+2] != b"\x9c\x60":
         raise ValueError(f"Invalid native menu image ({len(result):#x} bytes)")
     return result
 
@@ -801,6 +805,13 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
             )
             if composite_views:
                 for site, original, entry in (
+                    # Preserve the engine's original lookup as the fallback.
+                    *((site, 0x4FF000, 0x290) for site in (0x46DF93, 0x53A8A4, 0x549229, 0x61355F)),
+                    (0x627F8B, 0x539500, 0x2A0), (0x628090, 0x539500, 0x2A0),
+                    *((site, 0x5323C0, 0x2C0) for site in (0x4DB3FA,0x49D11D,0x511A0A,0x57C1AF)),
+                    *((site, 0x47DFA0, 0x2D0) for site in (0x41DFD7,0x4E93CF,0x49D193)),
+                    (0x61F25E, 0x54C240, 0x2E0),  # cached captions before line wrapping
+                    (0x682828, 0x6826D0, 0x300),  # complete in-game dialogue text
                     (0x423B7A, 0x4343A0, 0x270),  # compass arc in the active HUD
                     (0x61522E, 0x4A2860, 0x280),  # stance opacity in the same HUD
                     (0x57F58E, 0x416150, 0x100),  # active camera's in-game UI

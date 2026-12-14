@@ -18,7 +18,8 @@ struct Row {
 };
 struct Panel {
     Byte* parent;
-    Byte* buttons[82];
+    Byte* buttons[83];
+    Byte* link;
     U32 base,visible,prefs,previous;
     Script close;
     Row rows[10];
@@ -32,7 +33,7 @@ constexpr const char* ids[]={"mw3_vibrate","mw3_bar","mw3_triggers","mw3_haptic"
 constexpr const char* commands[]={PAD_ACTION("vibrate"),PAD_ACTION("bar"),PAD_ACTION("triggers"),PAD_ACTION("haptic"),
     PAD_ACTION("speaker"),PAD_ACTION("phones"),PAD_ACTION("gyro"),PAD_ACTION("gestures"),PAD_ACTION("sens1"),PAD_ACTION("sens2")};
 #undef PAD_ACTION
-constexpr const char* titles[]={"Vibration","Light bar","Adaptive triggers","Haptic feedback",
+constexpr languages::Key titles[]={"Vibration","Light bar","Adaptive triggers","Haptic feedback",
     "Controller speaker","Bluetooth headset","Gyro aiming","Touchpad gestures",
     "P1 sensitivity","P2 sensitivity"};
 constexpr char sticksPath[]="players2\\mw3ss_profiles\\sticks.cfg";
@@ -109,7 +110,7 @@ void refresh(const Byte* top,bool navigate=false) {
             continue;
         }
         auto label=row.label;
-        for (auto s=titles[i];*s;s++) *label++=*s;
+        for (auto s=tr(titles[i]);*s;s++) *label++=*s;
         if (i>=8) {
             const U32 level=local_menu::level(i-8);
             label=appendText(label,"   < ");
@@ -117,7 +118,7 @@ void refresh(const Byte* top,bool navigate=false) {
             *label++=char('0'+level%10);
             label=appendText(label," / 10 >");
             if (personal.sticksLocked || personal.sticksError) label=appendText(label," *");
-        } else label=appendText(label,(prefs&(1u<<i)) ? "     Yes" : "     No");
+        } else label=appendText(label,(prefs&(1u<<i)) ? tr("     Yes") : tr("     No"));
         *label=0;
         // Invalidate cached glyph bounds after switching between Si and No.
         field<Rect>(row.item,0xa4)={};
@@ -126,6 +127,7 @@ void refresh(const Byte* top,bool navigate=false) {
         p.buttons[n++]=row.item;
     }
     if (lost) field<U32>(p.buttons[p.base],0x48)|=2;
+    if (p.link) p.buttons[n++]=p.link;
     field<U32>(p.parent,menuItemCount)=n;
     p.visible=visible; p.prefs=prefs;
 }
