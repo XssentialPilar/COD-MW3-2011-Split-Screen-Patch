@@ -54,10 +54,11 @@ void display(const Group& g,pad_icons::Family family) {
         // every key, independent of the key name or the current resolution.
         const auto& rect=field<Rect>(tile,0x18);
         const float center=rect.y+rect.height*.5f;
-        const Rect box=pad ? Rect{36,center-9,18,18,2,2} : Rect{37,center-9,86,20,2,2};
+        const Rect box=pad ? Rect{36,center-9,18,18,2,2} : Rect{37,center-10,86,20,2,2};
         field<Rect>(label,4)=field<Rect>(label,0x18)=box;
         field<U32>(label,itemTextAlignment)=pad ? 9 : 8;
     }
+    field<Rect>(label,0xa4)={};
     field<float>(label,0xd4)=pad ? g.size : g.column ? .30f : g.key==0 && !g.guest ? .225f :
                               g.guest && g.key==1 ? .23f : .29f;
     field<float>(label,0x50)=field<float>(label,0x58)=pad ? 1.f : .12f;

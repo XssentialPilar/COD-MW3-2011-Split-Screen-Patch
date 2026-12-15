@@ -2,9 +2,8 @@
 
 // Only strings owned by the mod belong here. The UI holds onto token pointers
 // across menu opens, so update text in place rather than rebinding a live tree.
+#include "split_caption_rules.hpp"
 namespace languages {
-enum Locale : Byte { english, spanish, russian, french, german, italian, british, polish,
-                     czech, chinese, taiwanese, japanese, korean, thai, unknown };
 constexpr const char* catalog[][unknown]={
 #include <menu_strings.inc>
 };
@@ -200,7 +199,64 @@ void load(Locale locale) {
     s.available|=channels;
 }
 
-extern "C" const char* split_cached_caption(const char* text) {
+// LocalizeEntry pointers can outlive the draw (and even a language change).
+// Intern formatted cues by their full source, language and key. Never use
+// a rotating scratch string or alter the bytes used to recognize a movie.
+struct FormattedCue {
+    const char* text;
+    const char* key;
+    const char* source;
+    FormattedCue* next;
+    Locale lang;
+};
+struct CaptionCache {
+    FormattedCue* buckets[2048];
+    Byte* cursor;
+    U32 left,blocks,busy;
+};
+const char* const* formatCue(const char* text,const char* key,Locale loc) {
+    if (!text || !*text || !key || loc>=unknown) return nullptr;
+    U32 n=0,k=0;
+    while (n<subtitle::capacity && text[n]) ++n;
+    while (k<128 && key[k]) ++k;
+    if (n==subtitle::capacity || k==128) return nullptr;
+    auto& c=*reinterpret_cast<CaptionCache*>(MENU_DATA_ADDRESS+SPLIT_ARMORY_OFFSET+0x431000);
+    if (__atomic_exchange_n(&c.busy,1u,__ATOMIC_ACQUIRE)) return nullptr;
+    struct Unlock {
+        U32* busy;
+        ~Unlock() { __atomic_store_n(busy,0u,__ATOMIC_RELEASE); }
+    } unlock{&c.busy};
+    auto& head=c.buckets[split_profiles::hash(reinterpret_cast<const Byte*>(text),n,2166136261u+loc)&2047];
+    for (auto* e=head;e;e=e->next)
+        if (e->lang==loc && textEquals(e->source,text) && textEquals(e->key,key)) return &e->text;
+    char result[subtitle::capacity];
+    if (!subtitle::format(text,loc,result) || textEquals(result,text)) return nullptr;
+    U32 len=0;
+    while (result[len]) ++len;
+    const auto bytes=(sizeof(FormattedCue)+n+k+len+6u)&~3u;
+    if (bytes>c.left) {
+        if (c.blocks>=256) return nullptr;
+        auto* block=static_cast<Byte*>(allocate(65536));
+        if (!block) return nullptr;
+        c.cursor=block;
+        c.left=65536;
+        ++c.blocks;
+    }
+    auto* entry=reinterpret_cast<FormattedCue*>(c.cursor);
+    c.cursor+=bytes;
+    c.left-=bytes;
+    auto* copy=reinterpret_cast<char*>(entry+1);
+    auto* name=copy+n+1;
+    auto* value=name+k+1;
+    memcpy(copy,text,n+1);
+    memcpy(name,key,k+1);
+    memcpy(value,result,len+1);
+    *entry={value,name,copy,head,loc};
+    head=entry;
+    return &entry->text;
+}
+
+inline const char* cachedTranslation(const char* text) {
     auto& s=state();
     if (!text || !*text || !(s.selected&captions)) return text;
     const auto locale=s.choice[captions];
@@ -219,6 +275,16 @@ extern "C" const char* split_cached_caption(const char* text) {
         result=candidate;
     }
     return result ? result : text;
+}
+
+extern "C" const char* split_cached_caption(const char* text) {
+    if (!text || !*text || !state().loaded) return text;
+    const auto* result=cachedTranslation(text);
+    // An unmatched line may already have been localized by key or may be
+    // a fallback in the base language. Do not reinterpret its encoding.
+    if (result==text && ((state().selected&captions) || !subtitle::speaker(text))) return text;
+    if (const auto* cue=formatCue(result,"",state().choice[captions])) return *cue;
+    return result;
 }
 
 constexpr U32 selectors[]={interfaceText,captions,voices};
@@ -275,10 +341,15 @@ void initialize() {
 
 extern "C" const char* const* split_translate(U32 type,const char* key,U32 create) {
     auto* stock=reinterpret_cast<const char* const*(*)(U32,const char*,U32)>(0x4ff000)(type,key,create);
-    if (!stock || !*stock || !key || !(state().selected&3)) return stock;
+    if (!stock || !*stock || !key || (!state().loaded && !(state().selected&3))) return stock;
     if (stock[1]) key=stock[1];
     const U32 channel=startsWith(key,"SUBTITLE_") || startsWith(key,"VIDSUBTITLES_") ? captions : interfaceText;
-    auto* match=lookup(state().choice[channel],key,*stock);
+    const auto target=state().choice[channel];
+    const auto* match=(state().selected&channel) ? lookup(target,key,*stock) : nullptr;
+    if (channel==captions && state().loaded) {
+        const char* resolved=match ? *match : *stock;
+        if (auto* cue=formatCue(resolved,key,match ? target : state().game)) return cue;
+    }
     return match ? match : stock;
 }
 extern "C" U32 split_voice_language(const char* name) {

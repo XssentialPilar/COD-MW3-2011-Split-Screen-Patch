@@ -777,11 +777,21 @@ void pushEngineKey(U32 key) {
 }
 
 void driveUiNavigation(GuestInput& input, const PadState& pad, U32 elapsed, bool localGuest=false) {
-    U32 nav = 0;
-    if ((pad.buttons & 0x0001u) || pad.leftY > 18000) nav |= 1u;   // Up
-    if ((pad.buttons & 0x0002u) || pad.leftY < -18000) nav |= 2u;  // Down
-    if ((pad.buttons & 0x0004u) || pad.leftX < -18000) nav |= 4u;  // Left
-    if ((pad.buttons & 0x0008u) || pad.leftX > 18000) nav |= 8u;   // Right
+    // A menu step has a single owner and axis. Prefer the D-pad, reject
+    // opposing directions and keep the previous axis near a diagonal.
+    const U32 d=pad.buttons&15u;
+    U32 nav=0;
+    if (d) {
+        const U32 v=(d&3u)==3 ? 0 : d&3u;
+        const U32 h=(d&12u)==12 ? 0 : d&12u;
+        nav=(h && (!v || (input.p1MenuPrevNav&12u))) ? h : v;
+    } else {
+        const int x=pad.leftX, y=pad.leftY;
+        const int ax=x<0 ? -x : x, ay=y<0 ? -y : y;
+        const int bias=(input.p1MenuPrevNav&3u) ? 3500 : (input.p1MenuPrevNav&12u) ? -3500 : 0;
+        if (ay>18000 && (ax<=18000 || ay+bias>=ax)) nav=y>0 ? 1 : 2;
+        else if (ax>18000) nav=x<0 ? 4 : 8;
+    }
     if (pad.buttons & 0x1000u) nav |= 16u;                         // A / Cross -> Enter
     if (pad.buttons & 0x2000u) nav |= 32u;                         // B / Circle -> Escape
     if (pad.buttons & 0x0010u) nav |= 64u;                         // Start / Options -> Escape
@@ -817,12 +827,13 @@ void driveUiNavigation(GuestInput& input, const PadState& pad, U32 elapsed, bool
         ui(0,key,1);
         ui(0,key,0);
     };
-    if (fire & 1u) send(0x9Au);
-    if (fire & 2u) send(0x9Bu);
-    if (fire & 4u) send(0x9Cu);
-    if (fire & 8u) send(0x9Du);
-    if (fire & 16u) send(0x0Du);
+    // Never advance the cursor and confirm/cancel in the same sample.
     if (fire & (32u | 64u)) send(0x1Bu);
+    else if (fire & 16u) send(0x0Du);
+    else if (fire & 1u) send(0x9Au);
+    else if (fire & 2u) send(0x9Bu);
+    else if (fire & 4u) send(0x9Cu);
+    else if (fire & 8u) send(0x9Du);
     input.p1MenuPrevNav = nav;
     input.menuPrevButtons = pad.buttons;
 }
@@ -1236,8 +1247,8 @@ U32 handleMenuGamepad(GuestInput* input, U32 p2AdmittedPad, U32 flags) {
         input->p1MenuPrevNav = 0u;
         input->resumeMenuNav = 0u;
     }
-    // On the registration screen A/B/X/Y act directly, independent of
-    // mouse focus. Do not let the host's A also claim the empty seat.
+    // Registration dispatches face buttons separately. Let an assigned
+    // host navigate without generating a second Enter, Escape or seat claim.
     U32 registration=0;
     if ((flags&128u) && focused && uiActive && haveP1) {
         if (activeP1.buttons&0x0020u) registration|=64;  // View / Back
@@ -1249,6 +1260,18 @@ U32 handleMenuGamepad(GuestInput* input, U32 p2AdmittedPad, U32 flags) {
             // An active controller that opened registration owns the host.
             // A keyboard/mouse host can instead offer the same pad to J2.
             if (bit<8 && ((flags&1024u) || p2AdmittedPad || (connected & (connected-1)))) confirm &= ~(1u<<bit);
+            if ((flags&1024u) || p2AdmittedPad) {
+                PadState move=activeP1;
+                move.buttons&=15u;
+                if (activeP1.buttons&0xf010u) {
+                    move.buttons=0;
+                    move.leftX=move.leftY=0;
+                }
+                driveUiNavigation(*input,move,elapsed);
+                if (activeP1.buttons&0x1000u) input->p1MenuPrevNav|=16u;
+                if (activeP1.buttons&0x2000u) input->p1MenuPrevNav|=32u;
+                if (activeP1.buttons&0x0010u) input->p1MenuPrevNav|=64u;
+            }
             registration=(activeP1.buttons>>12)&15u;
             if (activeP1.buttons&0x10) registration|=1;
         }

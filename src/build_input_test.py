@@ -378,7 +378,7 @@ def assemble_native_component(code_address, source_name, entry_name, defines=())
 
 
 def assemble_menu_probe(code_address, data_address, guest_input_address=0,
-                        guest_input_state_address=0, p1_keycatchers_address=0, context_address=0):
+                        guest_input_state_address=0, p1_keycatchers_address=0, context_address=0, hud_address=0):
     sources = Path(__file__).parent
     with tempfile.TemporaryDirectory(prefix="iw5-menu-build-") as temporary:
         temp = Path(temporary)
@@ -408,6 +408,7 @@ def assemble_menu_probe(code_address, data_address, guest_input_address=0,
             extra_defs.extend([
                 f"-DGUEST_INPUT_ADDRESS={guest_input_address:#x}",
                 f"-DINPUT_CONTEXT={context_address:#x}",
+                f"-DINPUT_HUD={hud_address:#x}",
                 f"-DGUEST_INPUT_STATE_ADDRESS={guest_input_state_address:#x}",
                 f"-DP1_KEYCATCHERS_ADDRESS={p1_keycatchers_address:#x}",
                 f"-DGUEST_RECEIVED_SEQUENCE={p1_keycatchers_address - CONNECTION_OFFSET + QUEUE_OFFSET + QUEUE_STRIDE + 0x2010:#x}",
@@ -801,7 +802,7 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 guest_input_address,
                 (render_data + 560) if render_data else 0,
                 new_input + CONNECTION_OFFSET,
-                context_address,
+                context_address, audio_hud_address,
             )
             if composite_views:
                 for site, original, entry in (
@@ -810,11 +811,25 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                     (0x627F8B, 0x539500, 0x2A0), (0x628090, 0x539500, 0x2A0),
                     *((site, 0x5323C0, 0x2C0) for site in (0x4DB3FA,0x49D11D,0x511A0A,0x57C1AF)),
                     *((site, 0x47DFA0, 0x2D0) for site in (0x41DFD7,0x4E93CF,0x49D193)),
-                    (0x61F25E, 0x54C240, 0x2E0),  # cached captions before line wrapping
+                    # Apply one layout pass before stock line wrapping and alignment.
+                    (0x61F25E, 0x54C240, 0x2E0),
+                    (0x61F303, 0x434480, 0x320),
+                    (0x61F35D, 0x47B220, 0x340),
+                    (0x429DEA, 0x4E9350, 0x360),
+                    (0x444691, 0x4E9350, 0x360),
+                    (0x4D98DB, 0x4DFD30, 0x370),  # native menu key dispatch
+                    (0x6259C8, 0x623C60, 0x3C0),  # evaluated sidebar decorations
+                    (0x61A2F0, 0x47A4B0, 0x3E0),  # local store containment
+                    # Item window bounds for hover, confirmation and button events.
+                    *((site, 0x61A2D0, 0x410) for site in (0x623AD8, 0x623C29, 0x4E028D, 0x624757)),
+                    (0x4786D7, 0x4D48F0, 0x400),  # align Campaign cursor tip
+                    (0x5386D0, 0x52E810, 0x440),  # pointer moved
                     (0x682828, 0x6826D0, 0x300),  # complete in-game dialogue text
                     (0x423B7A, 0x4343A0, 0x270),  # compass arc in the active HUD
                     (0x61522E, 0x4A2860, 0x280),  # stance opacity in the same HUD
                     (0x57F58E, 0x416150, 0x100),  # active camera's in-game UI
+                    (0x55FE7B, 0x416150, 0x100),  # HUD overlays suppressed by a private menu
+                    (0x41424E, 0x427050, 0x3F0),  # scripted HUD elements with hide-in-menu flag
                     (0x57F5AC, 0x4B6640, 0x180), (0x57F5B9, 0x478540, 0x180),
                     (0x6147EA, 0x4B75E0, 0x110), (0x61491A, 0x4B75E0, 0x110),
                     (0x64E6C3, 0x52D7B0, 0x120),  # seed the local server's profile
@@ -937,8 +952,10 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 (0x485B59, "E8 A2 9E F8 FF", 0x24F0), # both HUD lists registered
                 (NATIVE_GAME_FRAME, "E8 F4 FD FF FF", CAMERA_SCOPE_ENTRY),
                 (NATIVE_CAMERA_STATE_LOAD, "A1 90 4C 98 00", CAMERA_SELECT_ENTRY),
+                (0x442D1C, "E8 6F 13 FE FF", 0x2860), # shared world shake, independent cameras
                 (0x42C3AE, "A1 A0 50 98 00", 0xC70), # per-seat shellshock update
                 (0x42C409, "D9 EE 83 C4 10", 0xCB8), # return to the shared frame
+                (0x42C375, "E8 76 AC 07 00", 0x2880), # advance this camera's vision blends
                 (0x42C387, "E8 C4 44 08 00", 0x1DA0), # previous seat's visibility origin
                 (0x42C87F, "E8 AC 8F 14 00", 0x1DD0), # camera of the submitting local player
                 (0x42C890, "E8 EB AA 09 00", 0x2480), # first-person pose for that same view
@@ -991,6 +1008,12 @@ def build_input_test(stock, include_queue=False, include_connection=False, inclu
                 distance = code_va + entry - site - 5
                 staged[offset:offset + len(expected)] = (b"\xE9" + struct.pack("<i", distance)).ljust(len(expected), b"\x90")
             for site, stock, entry in (
+                (0x41411A, "E8 71 FF 00 00", 0xA0), # personal camera shakes
+                (0x4BCB85, "E8 06 75 F6 FF", 0xA0),
+                (0x505740, "E8 4B E9 F1 FF", 0xA0),
+                (0x562F93, "E8 F8 10 EC FF", 0xA0),
+                (0x44CB71, "E8 AA D4 11 00", 0xA8), # guest damage feedback
+                (0x42C9A3, "E8 88 37 07 00", 0xB0), # camera-local target projection
                 (0x42C404, "E8 B7 D9 07 00", 0x88), # logical effects client
                 (0x4A9DE7, "E8 94 69 0C 00", 0x90), # update shared effect mix
                 (0x4A9E0D, "E8 1E 69 0C 00", 0x98), # release only after both end

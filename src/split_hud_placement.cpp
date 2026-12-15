@@ -163,20 +163,28 @@ void prepare(ScreenPlacement& p, const ScreenPlacement& original, U32 seat) {
     uniform(p,scale);
 }
 }
-extern "C" __attribute__((section(".entry"))) void split_hud(U32 tag) {
+extern "C" __attribute__((section(".entry"))) U32 split_hud(U32 tag) {
     if (tag==4) {
         squarePixels(0xB4DC90);
         squarePixels(0xB4DD00);
         squarePixels(0xB4DD70);
-        return;
+        return 0;
     }
-    if (tag==3) { registerGuestHud(); return; }
+    if (tag==3) { registerGuestHud(); return 0; }
     Hud& s=hud();
-    if (tag==0 || tag>2) { s.thread=0; return; }
+    // Input can arrive between render passes, even before this seat has
+    // painted once. Recompute the same layout without entering a draw scope.
+    if (tag==5 || tag==6) {
+        auto& view=s.seats[tag-5].view;
+        prepare(view,*reinterpret_cast<const ScreenPlacement*>(0xB4DC90),tag-5);
+        return reinterpret_cast<U32>(&view);
+    }
+    if (tag==0 || tag>2) { s.thread=0; return 0; }
     const U32 seat=tag-1;
     Pair& p=s.seats[seat];
     prepare(p.view,*reinterpret_cast<const ScreenPlacement*>(0xB4DC90),seat);
     prepare(p.full,*reinterpret_cast<const ScreenPlacement*>(0xB4DD70),seat);
     s.active=&p;
     s.thread=tid();
+    return 0;
 }

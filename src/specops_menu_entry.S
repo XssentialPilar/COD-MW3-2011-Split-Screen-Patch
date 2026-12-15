@@ -153,13 +153,18 @@ specops_join_frame:
 .org 0x2d0, 0xcc
     jmp split_measure_glyph
 .org 0x2e0, 0xcc
-    # Second argument of the native wrapped text call, before measuring.
-    push dword ptr [esp+8]
-    call split_cached_caption
-    add esp, 4
-    mov [esp+8], eax
-    mov eax, 0x54c240
+    # All three item painters share this prefix. Edit only their temporary
+    # arguments. ESI is the item, and the tail call preserves the native ABI.
+    .macro layout_item target
+    lea eax, [esp+4]
+    push esi
+    push eax
+    call split_layout_item
+    add esp, 8
+    mov eax, \target
     jmp eax
+    .endm
+    layout_item 0x54c240
 .org 0x300, 0xcc
     # Complete the engine copy from the message ring before choosing a font.
     push dword ptr [esp+4]
@@ -168,6 +173,83 @@ specops_join_frame:
     mov [esp], ebx
     call split_message_font
     add esp, 4
+    ret
+.org 0x320, 0xcc
+    layout_item 0x434480
+.org 0x340, 0xcc
+    layout_item 0x47b220
+.org 0x360, 0xcc
+    jmp split_string_width
+.org 0x370, 0xcc
+    jmp split_options_key
+.org 0x380, 0xcc
+.Litem_bounds:
+    # IW5 tests the item in ESI, with the local client in EAX. Pass a
+    # private rectangle to the stock placement and containment routine.
+    push esi
+    sub esp, 20
+    push eax
+    lea eax, [esp+4]
+    push eax
+    push esi
+    call split_hit_rect
+    add esp, 8
+    mov esi, eax
+    pop eax
+    push dword ptr [esp+32]
+    push dword ptr [esp+32]
+    mov edx, 0x61a2d0
+    call edx
+    add esp, 28
+    pop esi
+    ret
+.org 0x3c0, 0xcc
+    # Window_Paint also reads ESI directly. Preserve all native arguments.
+    pushfd
+    pushad
+    push dword ptr [esp+48]  # Window_Paint's third argument, ScreenPlacement
+    push esi
+    call split_sync_highlight
+    add esp, 8
+    popad
+    popfd
+    push 0x623c60
+    ret
+.org 0x3e0, 0xcc
+    jmp split_hit_placement
+.org 0x3f0, 0xcc
+    jmp split_hide_script_hud
+.org 0x400, 0xcc
+    jmp split_draw_pointer
+.org 0x410, 0xcc
+    # Keep native EAX (client) and ESI (rectangle) for the fallback.
+    push eax
+    push dword ptr [esp+12]
+    push dword ptr [esp+12]
+    push esi
+    call split_campaign_hit
+    add esp, 12
+    cmp eax, -1
+    je 1f
+    add esp, 4
+    ret
+1:  pop eax
+    jmp .Litem_bounds
+.org 0x440, 0xcc
+    push 0
+    push dword ptr [esp+8]
+    call split_campaign_pointer
+    add esp, 8
+    ret
+.global campaign_pointer_pass
+campaign_pointer_pass:
+    mov eax, [esp+4]
+    push 1
+    push 0
+    push dword ptr [esp+16]
+    mov edx, 0x6239e0
+    call edx
+    add esp, 12
     ret
 #endif
 

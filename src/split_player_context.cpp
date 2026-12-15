@@ -140,6 +140,12 @@ void initializeGuest() {
     // Native CG/UI initialization at 0x48573C and 0x4F3DA2.
     g.at(0x9A0A38) = g.at(0x9A0A98) = 0x00100000;
     g.at(0x994598) = 1;
+    // Match 4FD5B0 when the guest joins after the native map init loop
+    // or is rebuilt after a clock rollback. Later script toggles win.
+    g.at(0x9945A4) = 1;  // HUD enabled
+    g.at(0x994518) = 1;  // first view smoothing sample
+    g.at(0x98F940) = ~0u;
+    g.at(0x98F944) = *reinterpret_cast<const Word*>(0x837418);
     g.at(0x9A09DC) = reinterpret_cast<Word (*)(Word)>(0x4AAEB0)(0);
     g.at(0x994470) = 0x3F800000;
     g.at(0x98F9BC) = *reinterpret_cast<const Word*>(0x86A19C);
@@ -162,6 +168,8 @@ Word publish(const Word* source) {
     Word* first = g.snapshots[0];
     Word* second = g.snapshots[1];
     initializeGuest();
+    if (!s.ready && !g.at(0x984B78))
+        copyWords(&g.at(0x984B70),&host().at(0x984B70),0x10);
     // A native snapshot callback may already have installed its own previous
     // and current buffers. Don't rotate or overwrite a network snapshot here.
     const bool privateBuffer = current == first || current == second;
@@ -281,6 +289,31 @@ void setCameraPose(Word* ps, const MotionSample& pose) {
     __builtin_memcpy(ps + 0x10C/4, pose.angles, sizeof(pose.angles));
 }
 
+// Only the two positional world events that enter through 442D00 use
+// this bridge. Native attenuation runs again against each camera's eye.
+void worldShake(const Word* args) {
+    Storage& s=storage();
+    const auto shake=reinterpret_cast<void(*)(Word,Word,Word,Word,Word)>(0x424090);
+    const Word saved=s.ownerThread;
+    const bool split=!*reinterpret_cast<const Byte*>(0xA98AAC) &&
+        *reinterpret_cast<const Word*>(0x9310F0)==2;
+    if (!split || (saved && saved!=threadId())) {
+        shake(args[0],args[1],args[2],args[3],args[4]);
+        return;
+    }
+    s.ownerThread=0;
+    shake(0,args[1],args[2],args[3],args[4]);
+    // A shared event can precede J2's first camera. Use the world clock
+    // for its start, then restore the guest's own presentation time.
+    auto& clock=s.guest.at(0x984B78);
+    const Word previous=clock;
+    clock=host().at(0x984B78);
+    s.ownerThread=threadId();
+    shake(1,args[1],args[2],args[3],args[4]);
+    s.ownerThread=saved;
+    clock=previous;
+}
+
 void buildLocalCamera(Word seat) {
     Storage& s = storage();
     Cg& cg = seat ? s.guest : host();
@@ -288,7 +321,18 @@ void buildLocalCamera(Word seat) {
     // The PC tick at 45E134 belongs to the input path. J2 can be idle or
     // downed without receiving that tick. Interpolate by absolute time before
     // the camera samples the radius, including the final transition to zero.
-    if (s.blur[seat].start)
+    auto& blur=s.blur[seat];
+    // During map entry the script can start a guest fade before the first
+    // presentation clock. Zero is also the native tick's inactive sentinel.
+    // Anchor that queued duration once, without rearming completed fades.
+    if (seat && !blur.start && !blur.timeBase && (blur.end || blur.target!=blur.current)) {
+        const Word time=*reinterpret_cast<const Word*>(0xA86184);
+        if (time) {
+            blur.start=time;
+            blur.end+=time;
+        }
+    }
+    if (blur.start)
         reinterpret_cast<void (*)(Word)>(0x463FB0)(seat);
     const SeatMotion& motion = s.motion[seat];
     auto& frame = s.firstPerson[seat];
@@ -471,9 +515,27 @@ extern "C" __attribute__((section(".entry"))) Word split_player_context(
         case 0: return publish(source);
         case 1: return enterGuest();
         case 2: leaveGuest(); break;
-        case 3: if (storage().initialized)
-                    releaseGuest();
-                break;
+        case 3:
+            if (storage().initialized) releaseGuest();
+            else {
+                clearWords(&storage().shake[1],sizeof(Shake));
+                clearWords(&storage().blur[1],sizeof(Blur));
+            }
+            break;
+        case 27: worldShake(source); break;
+        case 28: {
+            // 575C47 reads the current camera's vision tracks. Updating the
+            // host tracks here left the guest at the no-blend defaults.
+            auto& s=storage();
+            if (!s.ready || s.ownerThread) return 0;
+            s.guest.at(0x984B78)=source[2];
+            s.guest.at(refdef+0x58)=source[2];
+            s.ownerThread=threadId();
+            reinterpret_cast<void(*)(Word,Word*,Word)>(0x4A6FF0)(
+                1,&s.guest.at(0x9A0AF8),source[2]);
+            s.ownerThread=0;
+            return 1;
+        }
         case 24: case 25:
             if (!storage().ready || source[1]>=4) return 0;
             return nativeCallback(op,source);
@@ -487,9 +549,21 @@ extern "C" __attribute__((section(".entry"))) Word split_player_context(
             return cg.at(predicted+0xc)&3;
         }
         case 20: {
-            Cg& guest = storage().guest;
-            if (!storage().ready || !guest.at(refdef + 8)) return 0;
-            bindGuestSkeletonOrigin(guest);
+            auto& s = storage();
+            Cg& guest = s.guest;
+            if (!s.ready) return 0;
+            // The visibility pass precedes the first native guest camera.
+            // Borrow the viewport and projection only, never the host eye.
+            if (!guest.at(refdef + 8) || !guest.at(refdef + 0x14)) {
+                if (!s.motion[1].count || !host().at(refdef + 8) || !host().at(refdef + 12) ||
+                    !host().at(refdef + 0x14)) return 0;
+                copyWords(&guest.at(refdef), &host().at(refdef), 0x18);
+                const auto view = playerPose(&guest.at(predicted));
+                prepareViewOrigin(guest, view);
+                reinterpret_cast<void (*)(const float*, Word*)>(0x5281B0)(view.angles, &guest.at(refdef + 0x24));
+            } else {
+                bindGuestSkeletonOrigin(guest);
+            }
             return reinterpret_cast<Word>(&guest.at(refdef));
         }
         case 19: {

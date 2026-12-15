@@ -35,6 +35,8 @@ bool buildRegistrationActions(MenuStorage& s,const Byte* source) {
         list[i]=reserve<Byte>(s,itemSize);
         if (!list[i] || !original) return false;
         copyBytes(list[i],original,itemSize);
+        field<U32>(list[i],0x48)&=~3u;
+        field<Rect>(list[i],0xa4)={};
         field<Byte*>(list[i],itemParent)=s.guestSelect;
         if (i==14) field<const HandlerSet*>(list[i],itemAction)=edit;
         else if (!setLabel(s,list[i],p.aliasText)) return false;
@@ -135,6 +137,9 @@ GuestDisplay buildRegistration(MenuStorage& s,Byte* menu,const Byte* const* root
     if (!first.add(signInRule(s,menu,cards[103],{0,-179,254,0.8f,1,2},0.34f)) ||
         !first.add(signInRule(s,menu,cards[103],{-210,0,210,0.65f,2,2},0.18f)) ||
         !first.add(signInRule(s,menu,cards[103],{0,0,210,0.65f,2,2},0.18f))) return {};
+    // Cover the full 240-unit caption and its button glyph, even for a
+    // long translated label. Use the same vertical band as the text.
+    const auto bounds=[](float y) { return Rect{-212,y-10,335,20,2,2}; };
     auto row=[&](JoinList& dest,const char* text,float y,float right=28.0f)->Byte* {
         auto* item=signInLabel(s,menu,label,{right-240,y-10,240,20,2,2},text,0.432f);
         if (!dest.add(item)) return nullptr;
@@ -143,7 +148,7 @@ GuestDisplay buildRegistration(MenuStorage& s,Byte* menu,const Byte* const* root
         return item;
     };
     auto action=[&](JoinList& dest,const char* name,float y,const HandlerSet* handler)->bool {
-        auto* item=placeVisual(s,menu,button,{-172,y-10,229,20,2,2});
+        auto* item=placeVisual(s,menu,button,bounds(y));
         if (!dest.add(item) || !handler) return false;
         field<const char*>(item,0)=name;
         field<const HandlerSet*>(item,itemAction)=handler;
@@ -152,8 +157,8 @@ GuestDisplay buildRegistration(MenuStorage& s,Byte* menu,const Byte* const* root
     // Keep physical indices 9,10,11,12,13 for the native focus template.
     if (!action(first,"join_host_profile",-49,s.hostProfile) ||
         !action(first,"join_host_device",-27,s.hostDevice) || !first.add(title)) return {};
-    placeItem(button,{-110,-103,167,20,2,2});
-    placeItem(src[12],{-130,-81,187,20,2,2});
+    placeItem(button,bounds(-93));
+    placeItem(src[12],bounds(-71));
     if (!first.add(button) || !row(first,tr("Waiting for another player"),-93,53) ||
         !first.add(src[12]) || !row(first,tr("Leave game"),-71) ||
         !row(first,tr("Change profile"),-49) || !row(first,tr("Select save location"),-27)) return {};

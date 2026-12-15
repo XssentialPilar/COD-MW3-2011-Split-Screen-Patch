@@ -2380,5 +2380,34 @@
     add esp,4
     popad
     ret
+    .org 0x2860,0xcc
+    # The world event bridge at 442D00 always passes zero on PC. Personal
+    # shake callers already carry an explicit seat and never enter here.
+    lea eax,[esp+4]
+    push eax
+    push 27
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp,8
+    ret
+
+    .org 0x2880,0xcc
+.Lupdate_vision:
+    # The native blend update runs before the camera scope. Pick the same
+    # seat as the visibility pass and the eventual refdef consumer.
+    pushad
+    call .Lchoose_frame_seat
+    cmp eax,1
+    jne 1f
+    lea eax,[esp+36]
+    push eax
+    push 28
+    call .Lorigin + (PLAYER_CONTEXT_ENTRY - PROBE_BASE)
+    add esp,8
+    test eax,eax
+    jz 1f
+    popad
+    ret
+1:  popad
+    jmp .Lorigin + (0x4a6ff0 - PROBE_BASE)
 #endif
 #endif

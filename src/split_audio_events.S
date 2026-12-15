@@ -29,6 +29,9 @@ entry 0x80,.LdirectEvent
 entry 0x88,.LeffectClient
 entry 0x90,.LeffectApply
 entry 0x98,.LeffectClear
+entry 0xa0,.LpersonalShake
+entry 0xa8,.Ldamage
+entry 0xb0,.LviewTargets
 .equ AUDIO, SPATIAL_AUDIO_DATA
 .equ OWNER, PLAYER_CONTEXT_DATA + 0x388d4
 .equ READY, PLAYER_CONTEXT_DATA + 0x388d8
@@ -39,6 +42,32 @@ entry 0x98,.LeffectClear
 .macro nativecall target
     call .Lbase + (\target - AUDIO_ROUTES_BASE)
 .endm
+
+// PC event callbacks use physical client zero even inside the guest cg.
+// Only redirect the native, per-client presentation calls on its owner thread.
+.macro guestOnly fallback
+    cmp dword ptr [READY],1
+    jne \fallback
+    mov eax,dword ptr fs:[0x24]
+    cmp eax,[OWNER]
+    jne \fallback
+.endm
+.LpersonalShake:
+    guestOnly 1f
+    mov dword ptr [esp+4],1
+1:  nativejmp 0x424090
+.LviewTargets:
+    guestOnly 1f
+    mov dword ptr [esp+4],1
+1:  nativejmp 0x4a0130
+.Ldamage:
+    guestOnly 1f
+    // The native comparison at 44CB45 has accepted the guest event.
+    // Commit only here, never in a snapshot backup before the guest draws.
+    mov eax,[GUEST_DELTA+0x984cd4]
+    mov [GUEST_DELTA+0x9a1a20],eax
+    mov dword ptr [esp+4],1
+1:  nativejmp 0x56a020
 
 .LeffectClient:
     // 4D15B0 takes an explicit client index even with cg already bound.
@@ -110,9 +139,11 @@ entry 0x98,.LeffectClear
     mov ecx,[esp+8]
     mov edx,[eax+0x10]
     mov [ecx],edx
+    cmp ecx,GUEST_DELTA+0x9a1a1c
+    je 2f
     mov edx,[eax+0x14c]
     mov [ecx+4],edx
-    ret
+2:  ret
 1:  nativejmp 0x4c21d0
 
 .Ldispatch:

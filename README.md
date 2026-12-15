@@ -1,10 +1,10 @@
-# MW3 Native Split Screen · 1.2.1
+# MW3 Native Split Screen · 1.2.5
 
 Play *Call of Duty: Modern Warfare 3* (2011) with a second player on one Windows PC. Both players share a match, with separate cameras, controls, HUDs and Survival balances.
 
-**[Download the light installer for Windows](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.2.1/MW3_Native_SplitScreen_Setup.exe)** · [Offline ZIP](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.2.1/MW3_Native_SplitScreen_1.2.1.zip) · [SHA-256 checksums](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.2.1/SHA256SUMS.txt) · [Release notes](docs/releases/v1.2.1.md)
+**[Download the light installer for Windows](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.2.5/MW3_Native_SplitScreen_Setup.exe)** · [Offline ZIP](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.2.5/MW3_Native_SplitScreen_1.2.5.zip) · [SHA-256 checksums](https://github.com/XssentialPilar/COD-MW3-2011-Split-Screen-Patch/releases/download/v1.2.5/SHA256SUMS.txt) · [Release notes](docs/releases/v1.2.5.md)
 
-**Already on 1.2.0?** Run setup again to install the missing interface and subtitle translations. Leave the optional voice field empty to keep your current audio. Both downloads include the same patch and text resources.
+**Upgrading from 1.2.1?** Close MW3 and run either download. Keep your original backup and leave the optional voice field empty to keep your current audio. This update includes all fixes through 1.2.5.
 
 ![Player 1 sees the teammate by the café while Player 2 looks across the Resistance courtyard](docs/images/resistance-team-graded.png)
 
@@ -16,13 +16,22 @@ Play *Call of Duty: Modern Warfare 3* (2011) with a second player on one Windows
 2. Run **MW3_Native_SplitScreen_Setup.exe** and select the folder containing `iw5sp.exe`, `main` and `zone`. The ZIP contains the same installer plus English guides and license notices. Choose either download.
 3. Open **Special Ops → Split Screen** with Player 1's device. Join with **Tab**, **A** or **Cross** on the second device. Choose a profile before continuing to the mode and map. The direct Resistance shortcut skips sign-in.
 
-You can install over v1.0.0, v1.1.0 or v1.2.0 with a valid original backup. Setup applies the new patch to the verified original and checks the result. It preserves profiles, saves and an existing `mw3-pads/pads.ini`. If setup rejects the executable or backup, verify the original game files before retrying.
+You can install over 1.0.0, 1.1.0 or any build from 1.2.0 through 1.2.4 with a valid original backup. Setup applies the new patch to the verified original and checks the result. It preserves profiles, saves and an existing `mw3-pads/pads.ini`. If setup rejects the executable or backup, verify the original game files before retrying.
 
 **To remove the mod**, close MW3 and run `MW3_SplitScreen_Uninstall.exe` from the game folder or use the Windows uninstall entry. Without an installed uninstaller, use the [setup command](#installer-commands). Restoration requires the verified backup.
 
-## What's fixed in 1.2.1
+## What's new in 1.2.5
 
-The previous light installer could leave out translations when you skipped the voice import. Setup now detects a verified English or Spanish base and installs 13 alternate text indexes and the matching font page automatically. Your base language brings the total to **14 interface and subtitle variants**. The split-screen runtime and controller module are unchanged from 1.2.0.
+- **Campaign selection.** The cursor tip, highlight and click now use the same screen coordinates, even when the game uses different margins for drawing and input. A click checks the row again after a pause. A stationary mouse leaves keyboard and controller selection alone.
+- **Options and local co-op.** The Languages tab follows the other Options tabs. Diagonal stick input moves one step, and confirming a selection takes priority. In Survival, each store checks the cursor against its player's half of the screen and hides HUD elements only in that view.
+- **Player 2 effects.** The second camera uses its own position for the first visibility pass when a projection is available. Each player gets separate vision transitions and damage feedback. Shared camera shakes scale with each player's distance from the event.
+- **Translated text and subtitles.** Menu labels use measured text widths and pixel-aligned positions. Subtitle formatting cleans up spacing and punctuation and can split a cue at a clause boundary. Timing, speaker colors and button prompts stay intact.
+
+[Release notes and test coverage](docs/releases/v1.2.5.md) · [Language support and limitations](docs/LANGUAGES.md)
+
+### Languages included in both downloads
+
+On a verified English or Spanish installation, setup adds 13 alternate text indexes and a matching font page. With the base language, you get **14 interface and subtitle variants**. You can skip the voice import and still install all the text resources.
 
 ### Choose menus, voices and subtitles separately
 
@@ -67,7 +76,7 @@ Open Split Screen with the device for Player 1, then join with the other device.
 | --- | --- |
 | ![Stance icon in the upper player's compass](docs/images/stance.png) | ![Controller D-pad centered in the lower player's compass](docs/images/compass.png) |
 
-The stance indicator temporarily takes the D-pad's place as a player crouches, goes prone or stands. The icon fades back independently in each view. The HUD uses uniform scaling and each viewport's safe area. Menu hit tests follow the corrected layout. Alignment tests cover 4:3, 5:4, 16:10, 16:9, 3440 × 1440, 5120 × 1440 and an odd viewport height.
+The stance indicator temporarily takes the D-pad's place as a player crouches, goes prone or stands. The icon fades back independently in each view. The HUD uses uniform scaling and each viewport's safe area. Emulated Campaign tests check where the cursor and highlight are drawn and which row receives a click at 11 resolutions, including 1920 × 1200, 1919 × 1079, 3440 × 1440, 5120 × 1440 and 900 × 1600. Final GPU output still needs in-game verification.
 
 Player 2 has independent timers for challenges, performance, unlocks and shop notifications. Late HUD events can appear when the view becomes ready, while expired events are discarded.
 
@@ -117,9 +126,9 @@ Choose **Campaign → Split Screen → Black Tuesday**. This preview checks the 
 | File | SHA-256 |
 | --- | --- |
 | Original `iw5sp.exe` | `91948eeeab3338f8855f8d03d26f9f0e934cbcd7f21d26b80211ed4c7d650397` |
-| Patched `iw5sp.exe` | `87bbba55db5b3daee4ac8da1748119872767485a4fa60fcacabb687060f2aa08` |
-| Windows setup | `488f06a78adabd3064122c52ddfaad6c39d5068a245c2ede39bc483dab34b35f` |
-| Offline ZIP | `c8986b6145e73f90136ca24035c68d0326bdb0c548ad5e4377bd70d10a69c608` |
+| Patched `iw5sp.exe` | `dfd90a522b8ec4c011dfff5623779de21da94e9258051084232f87b8220c2715` |
+| Windows setup | `586d02b1870537f2bfbdb39d7b8e861e04530392d08ed6a19c911c5a5b5cf859` |
+| Offline ZIP | `3ee18977acb652009cd6e0b28e6139d5db19e8aa0953adc1f1e3788c2a0c175c` |
 
 Check a download with `Get-FileHash -Algorithm SHA256 .\MW3_Native_SplitScreen_Setup.exe` in PowerShell.
 

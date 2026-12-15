@@ -12,7 +12,23 @@ The mod includes 14 interface variants. They cover English (US and UK), Spanish,
 * Text lookups use the key and original value together. Cached movie captions use a complete cue match before wrapping. Unknown or ambiguous strings retain the source wording. The mod leaves the original localization files and the separate multiplayer executable untouched.
 * Settings live in `players2/mw3ss_profiles/languages.cfg`. The client reads older preferences and falls back per channel when a previously selected language is missing. A star means the change applies only to the current session.
 
-## Light installer 1.2.1
+## Caption and interface layout in 1.2.5
+
+The SP client formats resolved dialogue and video subtitles after matching their original keys and text. The rules apply in solo and split screen. They preserve timing, voice selection, speaker colors and input bindings. A formatted line stays in the same message. The original indexes and saved preferences remain unchanged.
+
+The formatter trims stray spacing, preserves authored line breaks, and favors a nearby clause boundary when a medium-length cue fits on two lines. It leaves long paragraphs and unspaced runs to the engine. Language rules cover French punctuation spacing, simple Spanish opening signs, English pronouns and conservative sentence capitalization. Extended glyph pairs stay together. Ambiguous phrasing and translation accuracy still require a language review.
+
+In 1.2.3, the Languages tab follows the other Options tabs, ahead of the right column. Up and Down navigate the available rows. Left and Right cycle the selected channel. Enter and a click advance it. Escape uses the original Options handler. The game and pause menus use separate row positions. The tab uses the same button and caption dimensions as its neighbors.
+
+In 1.2.4, the sidebar uses the evaluated caption position for pointer tests. The selection bar, shadow and controller prompt use the focused button after the menu expressions run. The Languages tab follows the same rules as the other tabs.
+
+In 1.2.5, Campaign uses each caption's evaluated position and the native highlight height to compute row boundaries. It converts cursor and row coordinates to pixels in the active placement. These calculations are independent of the caption language and length.
+
+Menu text uses its measured advance. Compact labels use whole-pixel font heights when the screen scale is known. The final draw coordinates are rounded for unrotated text. Language labels reserve space for values and keep their full click targets. Mixed-script subtitles measure the speaker with the same native font used for drawing and the remaining text with the translation font.
+
+Run `python tests/test_captions.py` with a host C++ compiler (x86_64 LLVM-MinGW on Windows). The corpus check uses the optional indexes under `staging/languages`. It checks repeated formatting, preserved text and tokens, and line breaks. The x86 runtime tests cover native lookups, width calculations and item bounds.
+
+## Light installer 1.2.5
 
 The EXE and the installer inside the ZIP carry the same game patch, translations, subtitles and glyph pages. Setup checks the base language and the SP zone before selecting the matching set. On a verified English or Spanish installation, it writes 13 alternate indexes and one glyph page to the game folder. The base game provides the remaining language. Other base languages have no matching text set in this release.
 

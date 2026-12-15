@@ -49,6 +49,19 @@ def test(work, setup, stock, pads, previous):
         shutil.copyfile(stock, path / "iw5sp.exe")
         return path
 
+    def protect_dependencies(folder):
+        # Only the game provides these libraries. Test with inert bytes so
+        # checking their preservation never requires packaging a real DLL.
+        originals = {folder / name: ("original " + name).encode("ascii")
+                     for name in ("steam_api.dll", "binkw32.dll", "mss32.dll")}
+        for path, data in originals.items():
+            path.write_bytes(data)
+
+        def check():
+            for path, data in originals.items():
+                assert path.is_file() and path.read_bytes() == data, path.name
+        return check
+
     bad = fixture("Partial media")
     broken = work / "Incomplete.exe"
     shutil.copyfile(setup,broken)
@@ -61,6 +74,7 @@ def test(work, setup, stock, pads, previous):
     print("PASS: truncated media and unsupported language import leave the stock game intact")
 
     target = fixture("Co-op test \u2713")
+    check_dependencies = protect_dependencies(target)
     game = target / "iw5sp.exe"
     backup = target / "mw3_splitscreen_backup/iw5sp.exe"
     directory = target / "mw3-pads"
@@ -73,6 +87,7 @@ def test(work, setup, stock, pads, previous):
     sticks = profile.parent / "sticks.cfg"
     sticks.write_bytes(b"controller settings")
     run(setup, target)
+    check_dependencies()
     assert sha256(game.read_bytes()).hexdigest() == PATCH_SHA256
     assert backup.read_bytes() == stock.read_bytes()
     assert uninstaller.read_bytes() == setup.read_bytes()
@@ -89,6 +104,7 @@ def test(work, setup, stock, pads, previous):
     ini.write_bytes(b"[Default]\r\nVibration=0\r\n")
     (directory / "SDL3.dll").unlink()
     run(setup, target)
+    check_dependencies()
     assert (directory / "SDL3.dll").read_bytes() == files["SDL3.dll"]
     assert ini.read_bytes().endswith(b"Vibration=0\r\n") and profile.read_bytes() == b"untouched"
     assert backup.read_bytes() == stock.read_bytes()
@@ -100,6 +116,8 @@ def test(work, setup, stock, pads, previous):
     print("PASS: damaged backup blocks upgrade and uninstall")
     shutil.copyfile(stock, backup)
     run(uninstaller, target)
+    check_dependencies()
+    print("PASS: game libraries unchanged through install, repair and removal")
     assert not list(target.glob("*.lnk")) and game.read_bytes() == stock.read_bytes()
     assert ini.exists() and profile.read_bytes() == b"untouched"
     assert not (directory / "MW3Pads.dll").exists()
@@ -148,16 +166,23 @@ def test(work, setup, stock, pads, previous):
     for i, old in enumerate(previous):
         # Only execute pinned setups that implement the isolated test switch.
         version = {
+            "a67dc949fc7e31051729407a62015ff6a061b90eb83b16c5b64ec034a7a91b09": "1.2.4",
+            "f8c3b9b29685458c053e1e0966156b82a7e67f1612bc8ea0895d14a14a3b584d": "1.2.3",
+            "203f3de9173d4a153724e1c3abcf5cb89fc9b8ffed50b8e62c5859dbdc40166e": "1.2.2",
+            "488f06a78adabd3064122c52ddfaad6c39d5068a245c2ede39bc483dab34b35f": "1.2.1",
             "6d29620a7338981242724d2088c2323632b0678f96903ca113e5f1571c13db7c": "1.0.0",
             "3712287d5819a54656e55e8721b830af6949242dfbb379eb7116f49a69b97133": "1.1.0",
             "ac7a1c77f6a14267179203447830d7138d518df30ee58ad5101bea454b71f1e1": "1.2.0",
         }.get(sha256(old.read_bytes()).hexdigest())
         if version:
             live = fixture(f"Full upgrade {i}")
+            check_dependencies = protect_dependencies(live)
             run(old, live)
+            check_dependencies()
             config = live / "mw3-pads/pads.ini"
             config.write_bytes(b"[Controls]\r\nVibration=0\r\n")
             run(setup, live)
+            check_dependencies()
             assert sha256((live / "iw5sp.exe").read_bytes()).hexdigest() == PATCH_SHA256
             assert (live / "mw3_splitscreen_backup/iw5sp.exe").read_bytes() == stock.read_bytes()
             assert config.read_bytes() == b"[Controls]\r\nVibration=0\r\n"
@@ -166,6 +191,7 @@ def test(work, setup, stock, pads, previous):
                     assert (live / "mw3-pads" / name).read_bytes() == data, name
             assert len(list(live.glob("*.lnk"))) == 2
             run(setup, live, "/UNINSTALL")
+            check_dependencies()
             assert (live / "iw5sp.exe").read_bytes() == stock.read_bytes()
             assert not list(live.glob("*.lnk"))
             print(f"PASS: full {version} install, upgrade, component refresh and restore")

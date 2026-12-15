@@ -247,6 +247,23 @@ def verify_game_entry(path):
     assert visited == [g.guest + CG_SIZE, g.guest + CG_SIZE + 0x14, HANDS, HANDS + 0x14]
     assert g.call(0x4647A0) == CG
     g.put(render + 176, 0xFFFFFFFF)
+    # The first frame must load the map's native vision set for each camera.
+    # Replace the asset lookup and character query only. Run IW5's blend loop.
+    g.put(0x929930, g.model+128)
+    g.cpu.mem_write(g.model+128, b"map_vision\0")
+    g.cpu.mem_write(0x575f60, b"\xb0\x01\xc3")
+    g.cpu.mem_write(0x576470, b"\xd9\xee\xc3")
+    for seat in (1, 0):
+        g.put(render, seat)
+        g.call(g.target(0x42c375), 0, 0x9a0af8, 2350+seat)
+        track = g.guest_field(0x9a0af8) if seat else 0x9a0af8
+        assert g.word(track+0xc9c)==1 and g.word(track+0xca4)==2350+seat
+        assert bytes(g.cpu.mem_read(track+0xcf8,11))==b"map_vision\0"
+        if seat:
+            assert not g.word(0x9a0af8+0xc9c)
+            assert g.word(g.guest_field(0x98f9a0))==2351
+        assert g.call(0x4647a0)==CG
+    print("PASS: separate native vision initialization and map clocks before the first view")
     # Exercise the stock effect block that precedes the main camera selection.
     # Stop at its native updater to inspect the actual definition, start and duration.
     for owner, effect, start, duration in ((0, 2, 1000, 600), (1, 0, 0, 0),
@@ -279,7 +296,11 @@ def verify_game_entry(path):
         lod_views.append(g.word(sp+4))
     g.cpu.mem_write(0x4B0850,b"\xc3")
     g.cpu.hook_add(UC_HOOK_CODE,lod,begin=0x4B0850,end=0x4B0850)
-    g.put(g.guest_field(0x98F950),1920)
+    g.cpu.mem_write(0x98F948, struct.pack("<4I2f", 0, 0, 1920, 1200, 1.2, .75))
+    g.put(g.guest_field(0x98F950), 0)
+    g.cpu.mem_write(g.guest_field(0x984BA4), struct.pack("<3f", 10., -3., 8.))
+    g.cpu.mem_write(g.guest_field(0x984B88+0x11C), struct.pack("<f", 55.))
+    g.cpu.mem_write(g.guest_field(0x984B88+0x10C), struct.pack("<3f", 0., 90., 0.))
     g.put(0x98F994, 0x42A00000)
     g.put(g.guest_field(0x98F994), 0x43000000)
     for counter in (0,1):
@@ -287,6 +308,10 @@ def verify_game_entry(path):
         g.cpu.reg_write(UC_X86_REG_EBP,0)
         g.call(g.target(0x42C387),0x98F948,0x3f800000)
     assert lod_views == [0x98F948,g.guest_field(0x98F948)]
+    assert g.cpu.mem_read(lod_views[1], 24)==g.cpu.mem_read(lod_views[0], 24)
+    assert struct.unpack("<3f",g.cpu.mem_read(lod_views[1]+24,12))==(10., -3., 63.)
+    assert struct.unpack("<f",g.cpu.mem_read(lod_views[1]+40,4))[0]>.999
+    assert not g.word(0x98f960)
     assert g.word(g.guest_field(0x98F994)) == g.word(0x98F994)
     g.put(render, 1)
     g.cpu.reg_write(UC_X86_REG_ESP, g.stack)
@@ -729,6 +754,103 @@ def verify_first_person_cadence(path):
     print("PASS: native first-person gait, origin and elapsed time on both seats, restoration and solo")
 
 
+def verify_visual_feedback(path):
+    g = Game(path)
+    c = g.cpu
+    guest = g.guest_field
+    g.put(0x9310f0, 2)
+    g.put(0x984b78, 800)
+    g.put(0x96f0b4, g.model)
+    g.put(g.model+4, 800)
+    g.put(g.source+0x104, 1)
+    g.put(g.source, 790)
+    g.put(g.source+0x14c, 9)
+    g.op(0, g.source)
+    assert g.word(guest(0x9945a4))==1 and g.word(guest(0x994518))==1
+    assert g.word(guest(0x9a1a20))==9
+    # A new snapshot and another backup can both precede the next P2 view.
+    g.put(g.source, 800)
+    c.mem_write(g.source+0x14c, struct.pack("<5I", 10, 255, 255, 6, 0))
+    g.put(g.source+0x524, 0x3f800000)
+    g.op(0, g.source)
+    assert g.op(1)
+    g.call(0x426910)
+    assert g.word(guest(0x9a1a20))==9
+    # Use the real transition and impulse. Stub unrelated audio/event dispatch.
+    for i, (addr, value) in enumerate(((0x1d397a4,1.),(0x1d3973c,1.),(0x1d39864,10.))):
+        dvar = g.model+128+i*32
+        g.put(addr, dvar)
+        c.mem_write(dvar+12, struct.pack("<f", value))
+    c.mem_write(g.target(0x44cb7b), b"\xc3")
+    c.mem_write(0x569f10, b"\xc3")
+    calls = []
+    def seen(cpu, pc, *args):
+        calls.append((pc, g.word(cpu.reg_read(UC_X86_REG_ESP)+4)))
+    for addr in (0x56a020, 0x4a0130):
+        c.hook_add(UC_HOOK_CODE, seen, begin=addr, end=addr)
+    for _ in range(2):
+        g.call(0x44cb30, 0, guest(0x984b88), guest(0x9a1a1c))
+    assert calls==[(0x56a020, 1)] and g.word(guest(0x9a1a20))==10
+    assert g.word(guest(0x995004))==1300 and not g.word(0x995004)
+    assert struct.unpack("<f", c.mem_read(guest(0x99500c),4))[0]==-6.
+    assert not g.word(0x99500c) and not g.word(0x9a1a20)
+    # Particle simulation is shared. Its rendering inputs must follow P2.
+    c.reg_write(UC_X86_REG_ESP, g.stack)
+    g.put(g.stack, 0x3f800000)
+    g.run(0x42C8CF, 0x4C5610)
+    sp = c.reg_read(UC_X86_REG_ESP)
+    assert struct.unpack("<3I", c.mem_read(sp+4, 12)) == (0, guest(0x98F948), guest(0x98F958))
+    c.mem_write(0x4a0130, b"\xc3")
+    g.call(g.target(0x42c9a3), 0)
+    assert calls[-1]==(0x4a0130, 1)
+    bank = g.guest+SHAKE_OFFSET
+    for site in (0x41411a, 0x4bcb85, 0x505740, 0x562f93):
+        g.call(0x4e3870, 1)
+        g.call(g.target(site), 0, 0x3f800000, 400, guest(0x98f960), 0)
+        assert g.word(bank+0x94)==800 and not g.word(bank)
+    g.op(2)
+    g.call(g.target(0x42c9a3), 0)
+    assert calls[-1]==(0x4a0130, 0)
+    g.call(g.target(0x41411a), 0, 0x3f800000, 400, 0x98f960, 0)
+    assert g.word(bank)==800
+    print("PASS: P2 entry defaults, damage once after backup, four personal shakes, private projections")
+
+
+def verify_entry_effects(path):
+    g = Game(path)
+    shake = g.guest + SHAKE_OFFSET
+    blur = g.guest + BLUR_OFFSET + 28
+    g.put(0x984B78, 1500)
+    g.put(g.guest_field(0x984B78), 0)
+    g.put(0x9310F0, 2)
+    g.cpu.mem_write(g.model, struct.pack("<3f", 0, 0, 0))
+    g.cpu.mem_write(g.guest_field(0x98F960), struct.pack("<3f", 50, 0, 0))
+    # World event, range 100. Use the stock event bridge and attenuation.
+    g.call(0x442D00, 0x3f800000, 500, g.model, 0x42c80000)
+    assert g.word(shake) == g.word(shake + 0x94) == 1500
+    assert g.word(shake + 0x1C) == 0x3f800000
+    assert g.word(shake + 0x94 + 0x1C) == 0x3f000000
+    assert g.word(g.guest_field(0x984B78)) == g.word(g.guest+0x388D4) == 0
+    g.call(0x4FC4F0, 1, 300, 0x40800000, 0, 1)
+    assert g.word(blur+8) == 0
+    g.put(g.source+0x104, 1)
+    g.put(g.source, 1500)
+    g.op(0, g.source)
+    assert g.word(g.guest_field(0x984B78)) == 1500
+    g.cpu.mem_write(0x575830, b"\xc3")
+    g.put(g.source, 1)
+    for t, radius in ((1500,0.),(1650,2.),(1800,4.),(2500,4.)):
+        g.put(0xA86184, t)
+        g.op(17, g.source)
+        assert struct.unpack("<f",g.cpu.mem_read(blur+24,4))[0] == radius
+    assert g.word(blur+8) == 0
+    g.op(3)
+    g.put(0x9310F0, 1)
+    g.call(0x442D00, 0x3f800000, 500, g.model, 0x42c80000)
+    assert not any(g.cpu.mem_read(shake+0x94,0x94))
+    print("PASS: positional world shake, guest pre-camera fade and solo isolation")
+
+
 def verify_damage_effects(path):
     g = Game(path)
     g.put(0x9310F0, 2)
@@ -830,5 +952,7 @@ if __name__ == "__main__":
     verify_camera_cadence(sys.argv[1])
     verify_first_person_cadence(sys.argv[1])
     verify_first_person_aim(sys.argv[1])
+    verify_entry_effects(sys.argv[1])
+    verify_visual_feedback(sys.argv[1])
     verify_damage_effects(sys.argv[1])
     verify_effect_audio(sys.argv[1])

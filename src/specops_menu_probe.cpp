@@ -267,6 +267,10 @@ struct MenuStorage {
     const Byte* campaignItems[36];
     const Byte* items[originalCount + itemsPerRow];
     alignas(4) Byte arena[0xDE800];
+    const Byte* campaignPaintMenu;
+    U32 campaignPlacement;
+    const Byte* campaignPointerMenu;
+    float campaignX, campaignY;
 };
 static_assert(__builtin_offsetof(MenuStorage, joinedPad) == 40);
 static_assert(__builtin_offsetof(MenuStorage, splitSessionActive) == 64);
@@ -830,6 +834,217 @@ Statement* copyStatement(MenuStorage& storage, const Statement* source,U32 limit
     return clone;
 }
 
+// IW5 keeps an item index in menuData, independent of the visible row
+// tracked by the sidebar script. Preserve the original item across inserts.
+void shiftMenuCursor(Byte* menu,U32 at,U32 count) {
+    auto* data=field<Byte*>(menu,0);
+    if (!data) return;
+    auto& cursor=field<U32>(data,0x68);
+    if (cursor>=at && cursor<field<U32>(menu,menuItemCount)) cursor+=count;
+}
+
+// Campaign has a button and a caption for each action. A row is centred
+// on the native highlight, including its equal top and bottom gutters.
+// Use the caption's evaluated location even if the button still has last
+// frame's expression (navigation, a list insertion, or a resolution change).
+namespace campaign_rows {
+constexpr float pitch=20.f, barHeight=17.333f, barInset=2.f;
+constexpr float gutter=(pitch-barHeight)*.5f;
+constexpr U32 primary=0xB4DC90, fullscreen=0xB4DD70;
+
+bool campaign(const Byte* menu) {
+    return menu && textEquals(field<const char*>(menu,4),"main_campaign");
+}
+
+bool layout(const Byte* menu,const Byte* item,Rect& row) {
+    if (!item || field<U32>(item,itemType)!=1) return false;
+    const auto& hit=field<Rect>(item,4);
+    const auto* id=field<const char*>(item,0);
+    if (!id || !startsWith(id,"CAMPAIGN_BUTTON_LIST_") || hit.horizontal!=1 ||
+        hit.vertical!=1 || hit.height!=pitch) return false;
+    const U32 n=field<U32>(menu,menuItemCount);
+    auto** list=field<Byte**>(menu,menuItems);
+    if (!list || n>640) return false;
+    for (U32 i=0;i+1<n;++i) {
+        if (list[i]!=item || !list[i+1]) continue;
+        const auto& caption=field<Rect>(list[i+1],4);
+        if (caption.horizontal!=1 || caption.vertical!=1 || caption.height<19 ||
+            caption.height>pitch || caption.width<=0) return false;
+        row=hit;
+        row.y=caption.y+barInset-gutter;
+        return true;
+    }
+    return false;
+}
+
+const float* placement(const Byte* menu) {
+    const auto& s=*reinterpret_cast<const MenuStorage*>(MENU_DATA_ADDRESS);
+    // The draw scope may already be gone when the next input event arrives.
+    // Remember the slot, never its old dimensions.
+    const U32 slot=s.campaignPaintMenu==menu && s.campaignPlacement==fullscreen ?
+        fullscreen : primary;
+    const auto* p=reinterpret_cast<const float*>(slot);
+    return p[0]>0 && p[1]>0 && p[2]>0 && p[3]>0 ? p : nullptr;
+}
+
+int pixel(float value) {
+    return static_cast<int>(value+(value<0 ? -.5f : .5f));
+}
+
+int contains(const Byte* menu,const Byte* item,float x,float y) {
+    Rect r;
+    if (!layout(menu,item,r)) return -1;
+    const float* p=placement(menu);
+    if (!p) return -1;
+    // Cursor uses full virtual units (alignment 4), rows use the safe
+    // area (alignment 1). Round each edge once, in the same pixel space.
+    const int px=pixel(x*p[2]), py=pixel(y*p[3]);
+    return px>=pixel(p[14]+r.x*p[0]) && px<pixel(p[14]+(r.x+r.width)*p[0]) &&
+           py>=pixel(p[15]+r.y*p[1]) && py<pixel(p[15]+(r.y+pitch)*p[1]);
+}
+
+Byte* active(Byte* ctx) {
+    const U32 n=field<U32>(ctx,menuStackCount);
+    if (!n || n>16) return nullptr;
+    auto* menu=field<Byte*>(ctx,menuStack+4*(n-1));
+    return campaign(menu) ? menu : nullptr;
+}
+}
+
+extern "C" int split_campaign_hit(const Rect* rect,float x,float y) {
+    const auto* item=reinterpret_cast<const Byte*>(rect)-4;
+    if (field<U32>(item,itemType)!=1) return -1;
+    const auto* menu=field<const Byte*>(item,itemParent);
+    return campaign_rows::campaign(menu) ? campaign_rows::contains(menu,item,x,y) : -1;
+}
+
+extern "C" U32 campaign_pointer_pass(Byte* ctx,Byte* menu);
+extern "C" U32 split_campaign_pointer(Byte* ctx,U32 click) {
+    auto native=reinterpret_cast<U32(*)(Byte*)>(0x52E810);
+    auto* menu=campaign_rows::active(ctx);
+    if (!menu || !field<U32>(ctx,0x1c) || (field<U32>(menu,0x4c)&6)!=6 ||
+        !field<Byte*>(menu,0) || !field<U32>(field<Byte*>(menu,0),0)) return native(ctx);
+    auto& s=*reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
+    const float x=field<float>(ctx,0x10), y=field<float>(ctx,0x14);
+    const bool stationary=s.campaignPointerMenu==menu && s.campaignX==x && s.campaignY==y;
+    if (!click && stationary) return 1;
+    s.campaignPointerMenu=menu;
+    s.campaignX=x;
+    s.campaignY=y;
+    // 623A42 normally discards mouse focus after 200 ms. A fresh pointer
+    // sample or an actual click must still select the row under the tip.
+    // Let IW5 handle disabled items, hover scripts, focus and the cursor.
+    campaign_pointer_pass(ctx,menu);
+    return 1;
+}
+
+extern "C" void split_draw_pointer(U32 placement,float x,float y,float w,float h,
+                                   U32 horizontal,U32 vertical,U32 color,U32 material) {
+    if (campaign_rows::active(reinterpret_cast<Byte*>(contextAddress))) {
+        // The first opaque tip in the installed 64x64 cursor is texel
+        // (30,30). Place that texel centre on the native logical point.
+        x+=w*(1.5f/64.f);
+        y+=h*(1.5f/64.f);
+    }
+    reinterpret_cast<void(*)(U32,float,float,float,float,U32,U32,U32,U32)>(0x4D48F0)(
+        placement,x,y,w,h,horizontal,vertical,color,material);
+}
+
+namespace menu_rows {
+bool sidebar(const char* id) {
+    return id && (startsWith(id,"OPTIONS_LIST_") || startsWith(id,"CAMPAIGN_BUTTON_LIST_") ||
+        startsWith(id,"SPECOPS_BUTTON_LIST_") || textEquals(id,"mw3_language_link"));
+}
+
+// Use the evaluated caption, not the template's client rect. In particular
+// the SO expressions can already have applied the 4/3-unit baseline offset.
+float top(const Byte* parent,const Byte* item,const char* id) {
+    const auto& hit=field<Rect>(item,4);
+    const U32 gap=startsWith(id,"SPECOPS_BUTTON_LIST_") ? 3 : 1;
+    const auto n=field<U32>(parent,menuItemCount);
+    auto** list=field<Byte**>(parent,menuItems);
+    if (list && n<=640) for (U32 i=0;i+gap<n;++i) {
+        if (list[i]!=item || !list[i+gap]) continue;
+        const auto& caption=field<Rect>(list[i+gap],4);
+        if (caption.height>19 && caption.height<=20 && caption.horizontal==hit.horizontal &&
+            caption.vertical==hit.vertical && __builtin_fabsf(caption.y-hit.y)<2.f)
+            return caption.y;
+        break;
+    }
+    return hit.y-4.f/3.f;
+}
+}
+
+// The stock bar, shadow and controller prompt are separate decorative items.
+// The scripted row number can still refer to the slot before insertion.
+// Resolve the focused button after IW5 evaluates the frame's expressions,
+// immediately before painting. Never change the button, cursor or script.
+extern "C" void split_sync_highlight(Byte* visual,U32 placement) {
+    auto& r=field<Rect>(visual,4);
+    const bool wide=r.width>325 && r.width<326 && r.x<-87 && r.x>-89;
+    const bool shadow=wide && r.height>8 && r.height<9;
+    const bool prompt=r.x>=212 && r.x<=214 && r.width>21 && r.width<22 &&
+        r.height>=16 && r.height<=17;
+    if (!(shadow || prompt || (wide && r.height>17 && r.height<18))) return;
+    auto* parent=field<Byte*>(visual,itemParent);
+    auto* menu=parent ? field<const char*>(parent,4) : nullptr;
+    if (!menu || !(textEquals(menu,"main_campaign") || textEquals(menu,"main_specops") ||
+        startsWith(menu,"pc_options_") || textEquals(menu,"mw3_languages"))) return;
+    const auto n=field<U32>(parent,menuItemCount);
+    auto** list=field<Byte**>(parent,menuItems);
+    if (!list || n>640) return;
+    if (campaign_rows::campaign(parent)) {
+        auto& s=*reinterpret_cast<MenuStorage*>(MENU_DATA_ADDRESS);
+        if (placement==campaign_rows::primary || placement==campaign_rows::fullscreen) {
+            s.campaignPlacement=placement;
+            s.campaignPaintMenu=parent;
+        }
+        // IW5 records the selected item at +68. Use it first if two
+        // windows still have focus flags during the transition.
+        const auto* data=field<const Byte*>(parent,0);
+        const U32 cursor=data ? field<U32>(data,0x68) : n;
+        for (U32 i=0;i<=n;++i) {
+            const U32 k=i ? i-1 : cursor;
+            if (k>=n || !list[k] || (field<U32>(list[k],0x48)&6)!=6) continue;
+            Rect row;
+            if (campaign_rows::layout(parent,list[k],row)) {
+                r.y=row.y+campaign_rows::gutter+(shadow ? campaign_rows::barHeight : 0.f);
+                return;
+            }
+        }
+        return;
+    }
+    for (U32 i=0;i<n;++i) {
+        auto* item=list[i];
+        if (!item || field<U32>(item,itemType)!=1 || (field<U32>(item,0x48)&6)!=6) continue;
+        auto* id=field<const char*>(item,0);
+        if (!menu_rows::sidebar(id)) continue;
+        const auto& hit=field<Rect>(item,4);
+        if (hit.height==20 && hit.horizontal==r.horizontal && hit.vertical==r.vertical)
+            r.y=menu_rows::top(parent,item,id)+(shadow ? 56.f/3.f : 4.f/3.f);
+        return;
+    }
+}
+
+extern "C" const Rect* split_hit_rect(const Rect* rect,Rect* local) {
+    const auto* item=reinterpret_cast<const Byte*>(rect)-4;
+    if (field<U32>(item,itemType)!=1) return rect;
+    const auto* parent=field<const Byte*>(item,itemParent);
+    const auto* menu=parent ? field<const char*>(parent,4) : nullptr;
+    if (!menu) return rect;
+    const bool custom=startsWith(menu,"mw3_so_") || startsWith(menu,"mw3_cp_");
+    const auto* id=field<const char*>(item,0);
+    if (rect->height!=20 && !(custom && rect->height==88)) return rect;
+    const bool sidebar=!custom && menu_rows::sidebar(id);
+    if (!custom && !sidebar && (!id || !startsWith(id,"mw3_language_"))) return rect;
+    *local=*rect;
+    if (sidebar) local->y=menu_rows::top(parent,item,id);
+    // The native rectangle test includes both endpoints. One shared edge
+    // belongs to the following row for mouse move, button down and release.
+    local->height-=.0001f;
+    return local;
+}
+
 bool moveDown(MenuStorage& storage, Byte* item, U32 oldRow) {
     const U32 count = field<U32>(item, itemFloatCount);
     const auto* source = field<const FloatExpression*>(item, itemFloats);
@@ -857,6 +1072,7 @@ bool moveDown(MenuStorage& storage, Byte* item, U32 oldRow) {
     field<const FloatExpression*>(item, itemFloats) = expressions;
     field<float>(item, itemRectY) += 20.0f;
     field<float>(item, itemClientRectY) += 20.0f;
+    field<Rect>(item,0xa4)={}; // Text bounds still refer to the source row.
     return true;
 }
 
@@ -962,6 +1178,7 @@ Token* setLabel(MenuStorage& storage, Byte* item, const char* value, U32 express
 }
 
 void placeItem(Byte* item, const Rect& rect) {
+    field<Rect>(item,0xa4)={};
     field<Rect>(item, 4) = rect;
     field<Rect>(item, 0x18) = rect;
     field<U32>(item, itemFloatCount) = 0;
@@ -973,6 +1190,7 @@ Byte* placeVisual(MenuStorage& storage, Byte* menu, const Byte* source, const Re
     if (!item) return nullptr;
     copyBytes(item, source, itemSize);
     placeItem(item, rect);
+    field<U32>(item,0x48)&=~3u;
     field<Byte*>(item, itemParent) = menu;
     field<U32>(item, 0x48) |= 4;
     return item;
@@ -1005,6 +1223,7 @@ Byte* createSentinelMenu(MenuStorage& storage, const Byte* source, const char* n
     copyBytes(data, field<const Byte*>(source, 0), menuDataSize);
     field<const char*>(menu, 4) = name;
     field<Byte*>(menu, 0) = data;
+    field<U32>(data,0x68)=~0u;
     field<U32>(menu, menuItemCount) = 0;
     field<Byte**>(menu, menuItems) = nullptr;
     field<Rect>(menu, 8) = {0, 0, 0, 0, 0, 0};
@@ -1034,6 +1253,7 @@ Byte* cloneTextPanel(MenuStorage& storage, const Byte* source, const char* name,
     copyBytes(data, sourceData, menuDataSize);
     field<const char*>(menu, 4) = name;
     field<Byte*>(menu, 0) = data;
+    field<U32>(data,0x68)=~0u;
     field<Byte**>(menu, menuItems) = items;
     const auto* sourceOpen = field<const HandlerSet*>(sourceData, menuOnOpen);
     if (!sourceOpen || sourceOpen->count > 32 || !sourceOpen->handlers) return nullptr;
@@ -1057,6 +1277,8 @@ Byte* cloneTextPanel(MenuStorage& storage, const Byte* source, const char* name,
         auto* item = reserve<Byte>(storage, itemSize);
         if (!item) return nullptr;
         copyBytes(item, sourceItems[i], itemSize);
+        field<U32>(item,0x48)&=~3u;
+        field<Rect>(item,0xa4)={};
         field<Byte*>(item, itemParent) = menu;
         if (i == textPanelHeading && !setLabel(storage, item, heading)) return nullptr;
         if (i == textPanelFirstButton) field<const HandlerSet*>(item, itemAction) = firstAction;
@@ -1215,8 +1437,32 @@ void refreshGuestDisplay(MenuStorage& s) {
     const auto& d=s.joinGuest;
     const bool joined=s.joinedPad!=0;
     const bool saved=joined && s.guestId;
-    field<Byte**>(d.menu,menuItems)=saved ? s.registeredItems : joined ? d.joinedItems : d.waitingItems;
-    field<U32>(d.menu,menuItemCount)=saved ? s.registeredCount : joined ? d.joinedCount : d.waitingCount;
+    auto** list=saved ? s.registeredItems : joined ? d.joinedItems : d.waitingItems;
+    const U32 count=saved ? s.registeredCount : joined ? d.joinedCount : d.waitingCount;
+    auto** old=field<Byte**>(d.menu,menuItems);
+    if (list!=old) {
+        // The three registration lists share some buttons but have different
+        // indices. Only carry a focused action that exists in the new list.
+        Byte* keep=nullptr;
+        for (U32 i=0;old && i<field<U32>(d.menu,menuItemCount);i++) {
+            if (field<U32>(old[i],0x48)&2u) keep=old[i];
+            field<U32>(old[i],0x48)&=~3u;
+        }
+        auto& cursor=field<U32>(field<Byte*>(d.menu,0),0x68);
+        cursor=~0u;
+        for (U32 i=0;i<count;i++) {
+            field<U32>(list[i],0x48)&=~3u;
+            if (list[i]==keep && (joined || keep!=s.joinContinue)) cursor=i;
+        }
+        if (cursor==~0u) {
+            if (joined) cursor=textPanelFirstButton;
+            else for (U32 i=0;i<count;++i)
+                if (textEquals(field<const char*>(list[i],0),"join_guest")) { cursor=i; break; }
+        }
+        if (cursor<count) field<U32>(list[cursor],0x48)|=2u;
+        field<Byte**>(d.menu,menuItems)=list;
+        field<U32>(d.menu,menuItemCount)=count;
+    }
     field<const HandlerSet*>(s.joinContinue,itemAction)=joined ? s.chooseMode : nullptr;
 }
 
@@ -1292,6 +1538,7 @@ Byte* cloneMapPanel(MenuStorage& storage, const Byte* source, const HandlerSet* 
         (survival ? "mw3_so_dlc_survival" : "mw3_so_dlc_missions") :
         (survival ? "mw3_so_survival" : "mw3_so_missions");
     field<Byte*>(menu, 0) = data;
+    field<U32>(data,0x68)=~0u;
     field<Byte**>(menu, menuItems) = items;
     field<const HandlerSet*>(data, menuOnEscape) = escape;
     field<const HandlerSet*>(data, menuOnClose) = nullptr;
@@ -1329,6 +1576,8 @@ Byte* cloneMapPanel(MenuStorage& storage, const Byte* source, const HandlerSet* 
         auto* row = reserve<Byte>(storage, itemSize);
         if (!row) return nullptr;
         copyBytes(row, sourceItems[i], itemSize);
+        field<U32>(row,0x48)&=~3u;
+        field<Rect>(row,0xa4)={};
         field<Byte*>(row, itemParent) = menu;
         if (dlc && i==34 && !operation_room::dlcList(storage,row,!survival)) return nullptr;
         const auto* original = field<const HandlerSet*>(row, itemAction);
@@ -1598,6 +1847,7 @@ bool twoLocalClients() {
 #include "split_prompt_text.hpp"
 #include "split_pad_controls.hpp"
 #include "split_language_options.hpp"
+#include "split_text_layout.hpp"
 #include "split_stock_prompt.hpp"
 void sendMenuReply(U32 seat, const char* reply) {
     reinterpret_cast<void(*)(U32,const char*)>(0x428A70)(seat,reply);
@@ -1623,10 +1873,34 @@ void syncArmory(const Byte* context,U32 count) {
 }
 }
 
-extern "C" U32 split_draw_menu_for_view(U32 client,U32 mask) {
+extern "C" U32 split_hit_placement(U32 client) {
+#if INPUT_HUD
+    // UI events enter PC slot zero for both players. The bound registry,
+    // not the controller type or last rendered view, identifies the shop.
+    const U32 mask=local_menu::owner();
+    const U32 seat=armory::state().bound ? 1 : 0;
+    if ((mask & (1u<<seat)) && twoLocalClients())
+        return reinterpret_cast<U32(*)(U32)>(INPUT_HUD)(5+seat);
+#endif
+    return reinterpret_cast<U32(*)(U32)>(0x47A4B0)(client);
+}
+// Both HUD passes use PC slot zero. Its global menu flag and open count
+// describe P1 even while P2 is playing or browsing a separate store.
+static bool privateMenuVisible(U32& visible) {
     const U32 tag=local_menu::owner(),scope=armory::view();
-    if (tag && scope>=1 && scope<=2 && twoLocalClients()) return (tag>>(scope-1))&1;
+    if (!tag || scope<1 || scope>2 || !twoLocalClients()) return false;
+    visible=(tag>>(scope-1))&1;
+    return true;
+}
+extern "C" U32 split_draw_menu_for_view(U32 client,U32 mask) {
+    U32 visible;
+    if (mask==0x10 && privateMenuVisible(visible)) return visible;
     return reinterpret_cast<U32(*)(U32,U32)>(0x416150)(client,mask);
+}
+extern "C" U32 split_hide_script_hud(U32 client) {
+    U32 visible;
+    if (privateMenuVisible(visible)) return visible;
+    return reinterpret_cast<U32(*)(U32)>(0x427050)(client);
 }
 extern "C" void split_paint_armory(U32 client) {
     const bool guest=armory::view()==2 && (local_menu::owner()&2);
@@ -1866,6 +2140,8 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
         storage.splitSessionActive=storage.joinedPad=storage.pendingMapInput=0;
     }
     if (textEquals(mname,"main_campaign")) {
+        storage.campaignPaintMenu=nullptr;
+        storage.campaignPointerMenu=nullptr;
         auto* ctx=static_cast<Byte*>(context);
         const U32 count=field<U32>(ctx,menuListCount);
         if (count>640) return;
@@ -2070,6 +2346,7 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
             storage.status = 0x210 + i;
             return;
         }
+        field<U32>(part,0x48)&=~3u; // Never inherit focus/hover from Solo.
         if (i == 0) {
             field<const char*>(part, 0) = newButtonName;
             field<const HandlerSet*>(part, itemAction) = appendScript(storage, actionScript);
@@ -2084,6 +2361,7 @@ extern "C" void prepare_specops_menu(void* context, Byte* menu) {
 
     storage.status = 0x300;
     if (!preparePanels(storage, static_cast<Byte*>(context), menu)) return;
+    shiftMenuCursor(menu,insertAt,itemsPerRow);
     field<const Byte* const*>(menu, menuItems) = storage.items;
     field<U32>(menu, menuItemCount) = originalCount + itemsPerRow;
     storage.activeMenu = menu;
@@ -2132,8 +2410,7 @@ extern "C" void poll_specops_join() {
     }
     syncArmory(context,count);
     local_pause::sync(context,count);
-    languages::navigate(topPanel);
-    pad_controls::refresh(topPanel,true);
+    pad_controls::refresh(topPanel);
     if (!storage.splitSessionActive && campaign_menu::route()!=campaign_menu::mission) storage.pendingMapInput = 0;
     if (storage.pendingMapInput && count == 0 && storage.joinedPad &&
             *reinterpret_cast<const U32*>(P1_KEYCATCHERS_ADDRESS + 8) == 6 &&
@@ -2325,6 +2602,21 @@ extern "C" void poll_specops_join() {
         else if ((actions&32) && storage.joinedPad && storage.guestId) next=storage.guestDevice;
         else if (oldPad && oldPad==storage.joinedPad && (padContinue || keyboardContinue || (actions&1)))
             next=storage.chooseMode;
+        // Confirm the highlighted action for the requesting player, keeping
+        // the independent X/Y shortcuts and the other player's seat intact.
+        if ((actions&1 || padContinue || keyboardContinue) && !(actions&62u) &&
+                oldPad==storage.joinedPad) {
+            auto** list=field<Byte**>(storage.join,menuItems);
+            for (U32 i=0;i<field<U32>(storage.join,menuItemCount);i++) {
+                auto* b=list[i];
+                if (!(field<U32>(b,0x48)&2u) || field<U32>(b,itemType)!=1) continue;
+                const auto* id=field<const char*>(b,0);
+                const bool guest=id && startsWith(id,"join_guest");
+                if (guest ? (padContinue || keyboardContinue) : bool(actions&1))
+                    next=field<const HandlerSet*>(b,itemAction);
+                break;
+            }
+        }
         if (!next) return;
         using RunAction = void (*)(const Byte*, Byte*, const HandlerSet*);
         reinterpret_cast<RunAction>(0x61D050)(context, storage.joinContinue, next);

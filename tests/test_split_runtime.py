@@ -4,7 +4,7 @@ import struct
 
 from unicorn import UC_HOOK_CODE
 from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX,
-                               UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP)
+                               UC_X86_REG_EDI, UC_X86_REG_EIP, UC_X86_REG_ESI, UC_X86_REG_ESP)
 
 from test_split_player_context import Game
 from build_input_test import ARMORY_OFFSET, MENU_OWNER_OFFSET, SPLIT_COMPOSITOR_ENTRY
@@ -540,12 +540,13 @@ def test_desktop_owner(path):
                 (pad,port),(pad+116,1),(0x1e06e88,123),(host,123)):
         g.put(a,v)
     buttons=second_buttons=0
+    axes=(0,0)
     def poll(cpu,address,size,user):
         sp=cpu.reg_read(UC_X86_REG_ESP)
         port_index=g.word(sp+4)
         assert port_index in (0,1)
         report=second_buttons if port_index else buttons
-        cpu.mem_write(g.word(sp+8),struct.pack('<IHBBhhhh',1,report,0,0,0,0,0,0))
+        cpu.mem_write(g.word(sp+8),struct.pack('<IHBBhhhh',1,report,0,0,*axes,0,0))
         cpu.reg_write(UC_X86_REG_EAX,0)
         cpu.reg_write(UC_X86_REG_EIP,g.word(sp))
         cpu.reg_write(UC_X86_REG_ESP,sp+12)
@@ -575,6 +576,34 @@ def test_desktop_owner(path):
     g.put(pc+8,0)
     g.put(pad+116,1)
     print("PASS: active second pad takes the frontend, PC host frees both pads for guest registration")
+    events = []
+    def queue(cpu, addr, size, user):
+        sp = cpu.reg_read(UC_X86_REG_ESP)
+        events.append((g.word(sp+12), g.word(sp+16)))
+        cpu.reg_write(UC_X86_REG_EIP, g.word(sp))
+        cpu.reg_write(UC_X86_REG_ESP, sp+4)
+    g.cpu.hook_add(UC_HOOK_CODE, queue, begin=0x492e90, end=0x492e90)
+    def sample(x, y, bits=0, flags=0):
+        nonlocal axes, buttons
+        axes, buttons = (x, y), bits
+        events.clear()
+        menu(flags)
+        assert all(events[i:i+2] == [(events[i][0], 1), (events[i][0], 0)]
+                   for i in range(0, len(events), 2))
+        return [k for k, down in events if down]
+    sample(0, 0)
+    assert sample(25000, -27000) == [0x9b], events
+    assert sample(26000, -25000) == [], events
+    assert sample(31500, -22000) == [0x9d], events
+    sample(0, 0)
+    assert sample(-30000, 0, 2) == [0x9b], events
+    assert sample(0, 0, 3) == [], events
+    assert sample(0, -25000, 0x1000) == [13], events
+    sample(0, 0)
+    assert sample(0, 0, 1, 1025) == [0x9a], events
+    assert sample(0, 0, 0x1000, 1025) == [], events
+    assert sample(0, 0, 0x1000) == [], events
+    print("PASS: diagonal input, axis changes, D-pad priority and single confirmation across registration")
     def publish(x,y,keys):
         g.cpu.mem_write(view,struct.pack('<ff',x,y))
         g.put(host+4,keys)
@@ -1455,6 +1484,470 @@ def test_gamepad_feedback(path):
     print("PASS: adaptive dual motors, decay, confirmed reload phases, impact mix and time discontinuity")
 
 
+def test_mixed_font_width(path):
+    """Measure on the native IW5 paths with two distinguishable glyph pages."""
+    from build_input_test import MENU_DATA_OFFSET
+    g = Game(path)
+    cpu = g.cpu
+    base = g.arena + MENU_DATA_OFFSET + ARMORY_OFFSET
+    state, atlas = base+0x217000, base+0x430000
+    text, pack, font = g.source, g.source+512, g.model
+    cpu.mem_write(state+1, b"\1")
+    cpu.mem_write(state+18, b"\2")
+    g.put(state+36+2*4, pack)
+    g.put(pack+12, 16)
+    g.put(atlas, g.model+4096)
+    g.put(atlas+8, 1)
+    for face, advance, offset in ((font, 5, 8192), (atlas+176, 9, 16384)):
+        g.put(face+4, 32)
+        g.put(face+8, 97)
+        g.put(face+20, font+offset)
+        for i in range(97):
+            cpu.mem_write(font+offset+24*i+4, bytes([advance]))
+    # Native ASCII uses 5 units, mixed text 9. The colored speaker uses
+    # the stock material. Only the first line includes its width.
+    for value, expected in ((b"AB", 10), (b"A\x81\x80B", 27),
+                            (b"^2Sam: ^7A\x81\x80", 25+18),
+                            (b"^2Sam: ^7A\x81\x80\nAAAAAA", 54)):
+        cpu.mem_write(text, value+b"\0")
+        for site in (0x444691, 0x429dea):
+            width = g.call(g.target(site), text, 0x7fffffff, font, 0)
+            assert width == expected, (value, width, expected)
+    print("PASS: mixed font line measurement and native speaker on both width paths")
+
+
+def test_menu_bounds(path):
+    """Run all three IW5 hit paths, including IW5's real placement math."""
+    g = Game(path)
+    cpu = g.cpu
+    item, name, menu = g.model, g.model+512, g.model+768
+    g.put(item, name)
+    g.put(item+0xb8, 1)
+    g.put(item+0xec, menu)
+    g.put(menu+4, name+64)
+    placement = 0xb4dc90
+    cpu.mem_write(0x47a4b0, b"\xb8"+struct.pack("<I", placement)+b"\xc3")
+
+    def scalar(n):
+        return struct.unpack("<I", struct.pack("<f", n))[0]
+
+    def hit(pc, rect, y):
+        cpu.mem_write(item+4, rect)
+        cpu.reg_write(UC_X86_REG_ESI, item+4)
+        cpu.reg_write(UC_X86_REG_EAX, 0)
+        result = g.call(g.target(pc), scalar(100), scalar(y))
+        assert cpu.reg_read(UC_X86_REG_ESI) == item+4
+        assert cpu.mem_read(item+4, 20) == rect
+        return bool(result)
+
+    for w, h in ((1920, 1200), (1920, 1080), (1024, 768), (3440, 1440), (1919, 539), (1919, 540)):
+        scale = min(w/640, h/480)
+        cpu.mem_write(placement, struct.pack("<6f", scale, scale, w/640, h/480, 1/scale, 1/scale))
+        cpu.mem_write(placement+32, struct.pack("<ff", w, h))
+        for pc in (0x623ad8, 0x4e028d, 0x624757):
+            for panel, row, step, offset in (
+                    ("main_campaign", "CAMPAIGN_BUTTON_LIST_SPLIT", 20, 4/3),
+                    ("main_specops", "SPECOPS_BUTTON_LIST_SPLIT", 20, 4/3),
+                    ("pc_options_video", "OPTIONS_LIST_6", 20, 4/3),
+                    ("pc_options_video_ingame", "mw3_language_link", 20, 4/3),
+                    ("mw3_languages", "mw3_language_voice", 20, 0),
+                    ("mw3_so_survival_setup", "SPECOPS_BUTTON_LIST_0", 20, 0),
+                    ("mw3_so_modes", "card", 88, 0)):
+                cpu.mem_write(name, row.encode()+b"\0")
+                cpu.mem_write(name+64, panel.encode()+b"\0")
+                for y, expected in ((110-.5/scale, 0), (110, 1), (110+.5/scale, 1), (110+step/2, 1)):
+                    matches = []
+                    for i in range(2):
+                        rect = struct.pack("<4fI", 50, 110+offset+(i-1)*step, 200, step, 0x404)
+                        if hit(pc, rect, y):
+                            matches.append(i)
+                    assert matches == [expected], (hex(pc), w, h, panel, y, matches)
+    print("PASS: campaign, Spec Ops, settings and split rows agree on hover, press and click")
+
+
+def test_visible_focus(path):
+    """Exercise hit, focus and paint at the reported 1920x1200 coordinates."""
+    g = Game(path)
+    c = g.cpu
+    placement = 0xb4dc90
+    c.mem_write(placement, struct.pack("<6f", 2.5, 2.5, 3, 2.5, .4, .4))
+    c.mem_write(placement+32, struct.pack("<ff", 1920, 1200))
+    c.mem_write(placement+56, struct.pack("<ff", 144, 90))
+    menu, items, name = g.model, g.model+256, g.model+512
+    hit, caption, deco = g.model+1024, g.model+1536, g.model+2048
+    g.put(menu+4, name)
+    g.put(menu+0xa8, 4)
+    g.put(menu+0xac, items)
+    g.put(items, hit)
+    g.put(hit, name+64)
+    g.put(hit+0xb8, 1)
+    g.put(hit+0xec, menu)
+    g.put(deco+0xec, menu)
+    c.mem_write(0x623c60, b"\xc3")  # Stop just as IW5 receives the evaluated window.
+
+    def probe(pc, x, y, height):
+        c.reg_write(UC_X86_REG_ESI, hit+4)
+        c.reg_write(UC_X86_REG_EAX, 0)
+        args = struct.unpack("<II", struct.pack("<ff", x/3, y*480/height))
+        return bool(g.call(g.target(pc), *args))
+
+    for panel, row, gap in ((b"main_campaign", b"CAMPAIGN_BUTTON_LIST_4", 1),
+                            (b"main_specops", b"SPECOPS_BUTTON_LIST_4", 3),
+                            (b"pc_options_video", b"OPTIONS_LIST_5", 1),
+                            (b"mw3_languages", b"mw3_language_link", 1)):
+        c.mem_write(name, panel+b"\0")
+        c.mem_write(name+64, row+b"\0")
+        g.put(items+4, 0)
+        g.put(items+gap*4, caption)
+        for slot in (5, 2, 7):
+            top = 33.334+slot*20
+            y0 = 90 + (top+(2/3 if panel==b"main_campaign" else 0))*2.5
+            c.mem_write(caption+4, struct.pack("<4fI", -64, top, 276.667, 19.567, 0x101))
+            for delta in (0, 4/3):
+                c.mem_write(hit+4, struct.pack("<4fI", -68, top+delta, 305.333, 20, 0x101))
+                for pc in (0x623ad8, 0x4e028d, 0x624757):
+                    assert not probe(pc, 681, y0-1, 1200)
+                    assert probe(pc, 681, 433 if slot==5 else y0+10, 1200)
+                    assert probe(pc, 681, y0+49, 1200)
+                    assert not probe(pc, 681, y0+51, 1200)
+                for x, w, h, pad in ((-88, 325.33, 17.33, 4/3), (-88, 325.33, 8.67, 56/3),
+                                     (213, 21.33, 16.5, 4/3)):
+                    for flags in (5, 6):  # hover alone cannot take keyboard focus
+                        g.put(hit+0x48, flags)
+                        c.mem_write(deco+4, struct.pack("<4fI", x, top-20+pad, w, h, 0x101))
+                        c.reg_write(UC_X86_REG_ESI, deco)
+                        g.call(g.target(0x6259c8))
+                        actual, = struct.unpack("<f", c.mem_read(deco+8, 4))
+                        expected=top+pad-(20 if flags==5 else 0)
+                        if panel==b"main_campaign" and flags==6:
+                            expected+=2/3  # native Campaign highlight expression
+                        assert abs(actual-expected) < .002
+    print("PASS: 681,433 and keyboard/pad focus agree with the native bar, shadow and prompt")
+
+    # Drive the native focus transition, including the menu cursor write at
+    # 442BD0. The decoration starts on the old scripted row on every step.
+    ctx, data, old, old_caption = g.source, menu+2560, menu+3072, menu+3584
+    c.mem_write(name, b"main_campaign\0")
+    c.mem_write(name+64, b"CAMPAIGN_BUTTON_LIST_5\0")
+    c.mem_write(name+128, b"CAMPAIGN_BUTTON_LIST_4\0")
+    g.put(menu, data)
+    g.put(menu+0x4c, 6)
+    c.mem_write(items, struct.pack("<4I", old, old_caption, hit, caption))
+    for item, label, text, slot in ((old, old_caption, name+128, 4), (hit, caption, name+64, 5)):
+        y = 33.334+20*slot
+        g.put(item, text)
+        g.put(item+0xec, menu)
+        g.put(item+0xb8, 1)
+        g.put(item+0x48, 6 if item==old else 4)
+        c.mem_write(item+4, struct.pack("<4fI", -68, y+4/3, 305.333, 20, 0x101))
+        c.mem_write(label+4, struct.pack("<4fI", -64, y, 276.667, 19.567, 0x101))
+    assert probe(0x623ad8, 681, 433, 1200)
+    for active, previous, index, mouse_y in ((hit,old,2,433), (old,hit,0,400), (hit,old,2,450)):
+        c.reg_write(UC_X86_REG_EBX, ctx)
+        c.reg_write(UC_X86_REG_EDI, active)
+        args = struct.unpack("<II", struct.pack("<ff", 681/3, mouse_y/2.5))
+        assert g.call(0x620ec0, *args, 2)==1
+        assert g.word(data+0x68)==index
+        assert g.word(active+0x48)&2 and not g.word(previous+0x48)&2
+        c.mem_write(deco+4, struct.pack("<4fI", -88, 134.667 if not index else 114.667, 325.33, 17.33, 0x101))
+        c.reg_write(UC_X86_REG_ESI, deco)
+        g.call(g.target(0x6259c8))
+        assert abs(struct.unpack("<f", c.mem_read(deco+8,4))[0]-(115.334+10*index)) < .002
+    print("PASS: native focus changes between Options and Credits update the cursor and highlight together")
+
+    # The shop uses centred units but IW5's cursor uses full-viewport units.
+    # Between draw passes a full-screen placement puts this point on Back.
+    g.put(0x9310f0, 2)
+    g.put(g.arena+0x8000+0x190, 6)
+    g.put(0x1e02b0c, 4)
+    owner = g.arena+0x3d400+MENU_OWNER_OFFSET
+    bound = g.arena+0x3d400+ARMORY_OFFSET+4
+    c.mem_write(name, b"survival_armory_test\0")
+    g.put(owner, 0)
+    c.mem_write(hit+4, struct.pack("<4fI", 91, 121, 79, 20, 0x202))
+    assert probe(0x623ad8, 1217, 459, 600)  # Reproduce the wrong full-screen hit.
+    c.mem_write(hit+4, struct.pack("<4fI", -175, 76, 350, 22, 0x202))
+    assert not probe(0x623ad8, 1217, 459, 600)
+    for height in (1200, 1079):
+        c.mem_write(placement+32, struct.pack("<ff", 1920, height))
+        for mask, seat in ((1, 0), (3, 1), (3, 0), (2, 1)):
+            g.put(owner, mask)
+            g.put(bound, seat)
+            rows = height//2 if not seat else height-height//2
+            for pc in (0x623ad8, 0x4e028d, 0x624757):
+                for rect, expected in (((-175, 76, 350, 22), True), ((91, 121, 79, 20), False)):
+                    c.mem_write(hit+4, struct.pack("<4fI", *rect, 0x202))
+                    assert probe(pc, 1217 if height==1200 else 1180, 459*rows/600, rows)==expected
+                assert g.call(0x47a4b0, 0)==placement
+    g.put(owner, 0)
+    assert g.call(g.target(0x61a2f0), 0)==placement
+    print("PASS: 1217,459 reaches the list, not Back, between draw passes and with two separate stores")
+
+
+def test_campaign_pointer(path):
+    """Run physical input through focus, Window_Paint, cursor draw and menu action."""
+    g = Game(path)
+    c = g.cpu
+    ctx, menu, data, names = 0x1c00458, g.model, g.model+512, g.model+1024
+    items, bar, first = menu+256, menu+12000, menu+2048
+    primary, full = 0xb4dc90, 0xb4dd70
+    c.mem_write(names, b"main_campaign\0")
+    for offset, value in ((0x38,menu),(0xa38,1),(0xa3c,menu),(0xa7c,1)):
+        g.put(ctx+offset, value)
+    for offset, value in ((0,data),(4,names),(0x4c,6),(0xac,items),(0xa8,16)):
+        g.put(menu+offset, value)
+    c.mem_write(menu+8, struct.pack("<4fI", 0,0,640,480,0))
+    g.put(data, 1)
+    g.put(g.arena+0x8000, 16)
+    g.put(0x1c00438, g.source)
+    g.put(0x21cd678, g.source)
+    for row in range(8):
+        item = first + 1024*row
+        label = item+512
+        top = 33.334+row*20
+        name = names+64*(row+1)
+        suffix = "SPLIT" if row==2 else str(row-int(row>2))
+        c.mem_write(name, ("CAMPAIGN_BUTTON_LIST_"+suffix+"\0").encode())
+        g.put(item, name)
+        g.put(item+0xb8, 1)
+        g.put(label+0xe4, names)
+        g.put(label+0x44, 0x100000)
+        for j, node in enumerate((item,label)):
+            g.put(items+row*8+j*4, node)
+            g.put(node+0xec, menu)
+            g.put(node+0x48, 0x10004)
+        # The hit expression may still be from an earlier layout pass.
+        c.mem_write(item+4, struct.pack("<4fI", -68,top,305.333,20,0x101))
+        c.mem_write(label+4, struct.pack("<4fI", -64,top,276.667,19.567,0x101))
+    c.mem_write(bar+4, struct.pack("<4fI", -88,34.667,325.333,17.333,0x101))
+    g.put(bar+0xec, menu)
+    g.put(bar+0x30, 3)
+    g.put(bar+0xa0, 1234)
+    g.put(bar+0x48, 0x10004)
+    # Stub the clock, OS mouse capture, GPU submission and action execution.
+    c.mem_write(0x4a1610, b"\xb8\xe8\x03\0\0\xc3")
+    for address in (0x5530d0,0x423b10,0x61def0):
+        c.mem_write(address,b"\xc3")
+    draws, actions = [], []
+    def capture(cpu, pc, *_):
+        if pc==0x61def0:
+            actions.append(cpu.reg_read(UC_X86_REG_EAX))
+        else:
+            sp = cpu.reg_read(UC_X86_REG_ESP)
+            draws.append(struct.unpack("<4f", cpu.mem_read(sp+4,16)))
+    for address in (0x423b10,0x61def0):
+        c.hook_add(UC_HOOK_CODE,capture,begin=address,end=address)
+
+    def paint(slot):
+        c.reg_write(UC_X86_REG_ESI,bar)
+        g.call(g.target(0x6259c8),ctx,bar,slot,0x3f800000,0x3f800000,0,0,0,0)
+        return draws[-1]
+
+    def check(x,y,row):
+        g.call(g.target(0x62e7eb),x,y,0,0)
+        expected = first+row*1024
+        assert g.word(data+0x68)==2*row, (w,h,x,y,row,g.word(data+0x68))
+        assert g.word(expected+0x48)&6==6
+        _,by,_,bh = paint(slot)
+        assert abs(by+bh/2-(safe+(44+20*row)*scale))<.02
+        c.reg_write(UC_X86_REG_ESP,g.stack)
+        g.put(g.stack+12,0)
+        g.run(0x478657,0x4786df)
+        left,top,cw,ch = draws[-1]
+        assert abs(left+cw*30.5/64-x)<.01 and abs(top+ch*30.5/64-y)<.01
+        actions.clear()
+        g.call(g.target(0x4d98db),ctx,menu,0xc8,1)
+        assert actions==[expected], (w,h,x,y,row,actions)
+
+    for w,h in ((1920,1200),(1024,768),(1280,1024),(1280,720),(1366,768),
+                (1919,1079),(2560,1080),(3440,1440),(5120,1440),(3840,2160),(900,1600)):
+        scale = min(w/640,h/480)
+        safe = h*.075
+        for slot in (primary,full):
+            g.put(0xb4dc88, 2 if slot==full else 0)
+            for p in (primary,full):
+                # In the second pass input retains a different safe area.
+                y0 = h*.10 if slot==full and p==primary else safe
+                c.mem_write(p,struct.pack("<6f",scale,scale,w/640,h/480,1/scale,1/scale))
+                c.mem_write(p+32,struct.pack("<2f",w,h))
+                c.mem_write(p+56,struct.pack("<4f",w*.075,y0,w*.925,h-y0))
+            paint(slot)
+            x = round(w*.075+198*scale)
+            for row in range(8):
+                edge = round(safe+(34.0005+row*20)*scale)
+                if row:
+                    check(x,edge-1,row-1)
+                check(x,edge,row)
+                check(x,round(safe+(44+row*20)*scale),row)
+            if (w,h)==(1920,1200):
+                check(637,285,2)
+                check(681,433,5)
+                check(637,250,1)
+                # Cursor arrived before the button could take focus. Normal
+                # press must re-evaluate it even after the 200 ms hover gate.
+                c.mem_write(ctx+0x10,struct.pack("<ff",637/3,285/2.5))
+                g.put(ctx+0x18,400)
+                actions.clear()
+                g.call(g.target(0x4d98db),ctx,menu,0xc8,1)
+                assert actions==[first+2048]
+                assert g.word(data+0x68)==4
+                # Focus changes by keyboard/controller must survive repeated
+                # samples from a stationary mouse and accept Enter.
+                c.reg_write(UC_X86_REG_EBX,ctx)
+                c.reg_write(UC_X86_REG_EDI,first+3072)
+                assert g.call(0x620ec0,0,0,0)==1
+                g.call(g.target(0x62e7eb),637,285,0,0)
+                assert g.word(data+0x68)==6
+                actions.clear()
+                g.call(g.target(0x4d98db),ctx,menu,13,1)
+                assert actions==[first+3072], actions
+    print("PASS: Campaign pointer tip, focus, bar and action at 11 resolutions and both placements")
+
+
+def test_languages_page(path):
+    """Run the menu installer and event dispatch on stock-shaped menu fixtures."""
+    from build_input_test import MENU_DATA_OFFSET
+
+    for playing, available in ((False, 7), (True, 5)):
+        g = Game(path)
+        cpu = g.cpu
+        ctx = 0x1c00458
+        dispatch = g.target(0x4d98db)
+        prepare = g.target(dispatch-0x370+12)
+        base = g.arena+MENU_DATA_OFFSET+ARMORY_OFFSET
+        state = base+0x217000
+        cpu.mem_write(state, bytes([1, 1, 1, 0, 0, 0, 0, 0, available]))
+        cpu.mem_write(state+21, bytes([available, 0, available]))
+        g.put(base+0x216000+44, 1)
+        g.put(base+0x216000+48, 1)
+        bar, title, tabs = (6, 29, 6) if playing else (10, 36, 7)
+        suffix = "_ingame" if playing else ""
+
+        def put_string(ptr, text):
+            cpu.mem_write(ptr, text.encode()+b"\0")
+            return ptr
+
+        def fixture(page, group):
+            items = page+512
+            g.put(page, page+192)
+            g.put(page+4, put_string(page+440, "pc_options_"+group+suffix))
+            g.put(page+192+0x68, title+1)
+            g.put(page+0xac, items)
+            g.put(page+0xa8, title+7)
+            for i in range(title+7):
+                item = page+1024+i*512
+                g.put(items+i*4, item)
+                g.put(item+0xec, page)
+                name, x, y, width = "", 253.5, 100, 344
+                if bar+2 <= i < bar+2+2*tabs:
+                    j = i-bar-2
+                    if j%2 == 0:
+                        name, x, y, width = "OPTIONS_LIST_"+str(j//2), -68, 34+2/3+j*10, 305+1/3
+                    else:
+                        x, y, width = -64, 33+1/3+(j-1)*10, 276+2/3
+                if i == title:
+                    g.put(item+0xe4, put_string(item+460, "@MENU_CONTROLS"))
+                elif i == title+1:
+                    name, y = "movement", 33+1/3
+                if name:
+                    g.put(item, put_string(item+400, name))
+                    g.put(item+0xb8, 1)
+                cpu.mem_write(item+0x18, struct.pack("<4fI", x, y, width, 20, 0x101))
+            return page
+
+        def listing(page):
+            return [g.word(g.word(page+0xac)+4*i) for i in range(g.word(page+0xa8))]
+
+        controls = fixture(g.source, "controls")
+        video = fixture(g.model, "video")
+        g.put(ctx+0x38, controls)
+        g.put(ctx+0x3c, video)
+        g.put(ctx+0xa38, 2)
+        for panel in (video, controls):
+            g.call(prepare, ctx, panel)
+            items = listing(panel)
+            g.call(prepare, ctx, panel)
+            assert items == listing(panel)
+            assert len(items) == title+9+(2 if panel == controls else 0)
+            assert g.word(panel+192+0x68) == title+3
+            hit, caption = items[title+1:title+3]
+            assert g.word(hit+0xb8) == 1 and g.word(caption+0xb8) == 0
+            for item, anchor in ((hit, bar+2), (caption, bar+3)):
+                a, b = [struct.unpack("<4fI", cpu.mem_read(addr+0x18, 20))
+                        for addr in (item, items[anchor])]
+                assert a[0] == b[0] and abs(a[1]-b[1]-20*tabs) < .001 and a[2:] == b[2:]
+        page = g.word(ctx+0x40)
+        g.call(prepare, ctx, page)
+        active = listing(page)[g.word(g.word(page)+0x68)]
+        assert g.word(active+0x48) & 2 and g.word(active+0xb8) == 1
+        g.put(active+0x48, 0x10004)
+        rows = [i for i in listing(page) if g.word(i+0xb8) and g.word(i+0xe4)]
+        assert len(rows) == available.bit_count()
+        cpu.mem_write(0x4dfd30, b"\xb8\x55\x00\x00\x00\xc3")
+        for j, channel in enumerate(c for c in (1, 4, 2) if available & c):
+            item = rows[j]
+            g.put(item+0x48, 0x10006)
+            assert g.call(dispatch, ctx, page, 0x9d, 1) == item
+            assert cpu.mem_read(state+16+channel, 1) == b"\2"
+            assert g.call(dispatch, ctx, page, 0x9d, 0) == 0x55
+            assert g.call(dispatch, ctx, page, 0x9c, 1) == item
+            assert cpu.mem_read(state+16+channel, 1) == b"\0"
+            for key in (0x9a, 0x9b, 27, 0xc8):
+                assert g.call(dispatch, ctx, page, key, 1) == 0x55
+            g.call(dispatch, ctx, page, 13, 1)
+            assert cpu.mem_read(state+16+channel, 1) == b"\2"
+            g.put(item+0x48, 0x10004)
+        assert g.call(dispatch, ctx, video, 0x9d, 1) == 0x55
+        g.put(rows[-1]+0x48, 0x10007)
+        g.call(prepare, ctx, page)
+        assert [i for i in listing(page) if g.word(i+0x48) & 3] == [active]
+        personal = base+0x216000
+        for j, item in enumerate(listing(controls)[-2:]):
+            g.put(item+0x48, 0x10006)
+            g.put(personal+j*4, 5)
+            assert g.call(dispatch, ctx, controls, 0x9d, 1) == item
+            assert g.word(personal+j*4) == 6
+            assert g.word(controls+192+0x68) == len(listing(controls))-2+j
+            assert g.call(dispatch, ctx, controls, 0x9c, 1) == item
+            assert g.word(personal+j*4) == 5
+            g.put(item+0x48, 0x10004)
+    print("PASS: Languages tab, stock cursor, compressed rows, independent channels and native fallback")
+
+
+def test_text_fit(path):
+    """The three native item painters share the same frame and click target."""
+    g = Game(path)
+    cpu = g.cpu
+    item, name, text, rect, font = (g.model+i for i in (0, 512, 640, 768, 832))
+    g.put(item, name)
+    cpu.mem_write(name, b"language_value\0")
+    cpu.mem_write(text, b"Translation\0")
+    g.put(font+4, 48)
+    cpu.mem_write(0x444680, b"\xb8"+struct.pack("<I", 300)+b"\xc3")
+    for site, painter in ((0x61f25e, 0x54c240), (0x61f303, 0x434480), (0x61f35d, 0x47b220)):
+        cpu.mem_write(painter, b"\xc3")
+        for width, expected in ((128, 124/300), (256, .45), (76, 72/300)):
+            original = struct.pack("<ffffI", 40, 60, width, 20, 0)
+            cpu.mem_write(rect, original)
+            cpu.reg_write(UC_X86_REG_ESI, item)
+            g.call(g.target(site), 0, text, rect, font, 100, 200, 0x3f000000, 0, 0, 8, 0, 0)
+            scale = struct.unpack("<f", cpu.mem_read(g.stack+28, 4))[0]
+            assert abs(scale-expected) < 1e-6, (hex(site), scale, expected)
+            assert g.word(g.stack+20) == 100 and g.word(g.stack+24) == 200
+            assert cpu.mem_read(rect, len(original)) == original
+        for sy in (1.125, 1.5, 2.25, 2.5, 3.0):
+            placement = g.model+1024
+            cpu.mem_write(placement, struct.pack("<ff", sy, sy))
+            for width in (128, 256):
+                cpu.mem_write(rect, struct.pack("<ffffI", 40, 60, width, 20, 0))
+                cpu.reg_write(UC_X86_REG_ESI, item)
+                g.call(g.target(site), placement, text, rect, font, 100, 200, 0x3f000000, 0, 0, 8, 0, 0)
+                scale = struct.unpack("<f", cpu.mem_read(g.stack+28, 4))[0]
+                px = 48*sy*scale
+                assert abs(px-round(px)) < .0001 and scale*300 <= width-4+.001
+    print("PASS: all three localized painters preserve native bounds, anchors and whole-pixel em sizes")
+
+
 def test_language_channels(path):
     """Execute both audio lookups and the translation call sites in the release PE."""
     from build_input_test import MENU_DATA_OFFSET
@@ -1510,6 +2003,32 @@ def test_language_channels(path):
                 found = g.call(destination(site), 27, g.model+64, 0)
                 assert found == (pointers if active == channel and text == b"Test" else g.model), (hex(site),channel,key,active,text,hex(found),hex(pointers),hex(g.model))
     print("PASS: independent menu and caption lookups reject mismatched source text")
+
+    # Native captions also run through the typographic rules. Simulate one
+    # allocated page to test engine-owned entry pointers without Win32 calls.
+    cpu.mem_write(state+1, b"\x01")
+    g.put(state+12, 0)
+    cache = g.arena + MENU_DATA_OFFSET + ARMORY_OFFSET + 0x431000
+    g.put(cache+2048*4, g.source+0x4000)
+    g.put(cache+2048*4+4, 0x4000)
+    original_text = b"^2Sam: ^7 wait  ,i need help !\0"
+    g.put(g.model, g.model+256)
+    cpu.mem_write(g.model+256, original_text)
+    for key in (b"SUBTITLE_TEST", b"VIDSUBTITLES_TEST", b"MENU_TEST"):
+        cpu.mem_write(g.model+64, key+b"\0")
+        def resolve():
+            return g.call(destination(0x46df93), 27, g.model+64, 0)
+        found = resolve()
+        assert found == resolve()
+        if key == b"MENU_TEST":
+            assert found == g.model
+        else:
+            expected = b"^2Sam: ^7Wait, I need help!\0"
+            assert cpu.mem_read(g.word(found), len(expected)) == expected
+            assert cpu.mem_read(g.word(found+4), len(key)+1) == key+b"\0"
+        assert cpu.mem_read(g.model+256, len(original_text)) == original_text
+    print("PASS: persistent native and movie caption formatting, menu and source isolation")
+
 
 
 def test_split_labels(path):
@@ -2134,7 +2653,10 @@ def test_guest_shop(path):
         assert g.word(owner)==tag, (g.word(owner), tag)
         for view in (1,2):
             g.put(scope,view)
-            assert g.call(g.target(0x57f58e),0,0x10)==int(bool(tag & view))
+            expected = int(bool(tag & view))
+            assert g.call(g.target(0x57f58e),0,0x10)==expected
+            assert g.call(g.target(0x55fe7b),0,0x10)==expected
+            assert g.call(g.target(0x41424e),0)==expected
         g.put(scope,0)
     seen=[]
     def cdecl(address, body):
@@ -2289,6 +2811,14 @@ def test_guest_shop(path):
     g.call(poll,0,126)
     verify_passes(1)
     assert g.word(conn)&0x10
+    # With the top store open, the original slot-zero gates hide P2.
+    g.put(scope,2)
+    assert g.call(0x416150,0,0x10) and g.call(0x427050,0)
+    assert not g.call(g.target(0x55fe7b),0,0x10)
+    assert not g.call(g.target(0x41424e),0)
+    g.put(scope,0)
+    assert g.call(g.target(0x41424e),0)
+    print("PASS: private shops only suppress HUD elements in their own view")
     print("PASS: concurrent native shops, private windows, cursor, locals, two reply routes, both close orders")
     # The host's pause screen uses the original game's full-screen UI.
     g.cpu.mem_write(pool+16*4+4,b"pause\0")
@@ -2297,6 +2827,8 @@ def test_guest_shop(path):
     cdecl(0x416150,lambda arg:0x55)
     g.put(scope,1)
     assert g.call(g.target(0x57f58e),0,0x10)==0x55
+    assert g.call(g.target(0x55fe7b),0,0x10)==0x55
+    assert g.call(g.target(0x41424e),0)==1
     # A noninteractive guest notification must never open a host popup.
     g.put(ui+0xa7c, 0)
     g.put(conn, 0)
@@ -2569,7 +3101,7 @@ def test_prompt_geometry(path):
     for a,v in ((0x9310f0,2),(0x1e02b0c,4),(g.arena+0x8190,6),(font+4,24),
                 (pad+16,1),(pad+188,1),(pad+116,1),(pad+184,1),(pad-560+176,2)):
         g.put(a,v)
-    pics,strings=[],[]
+    pics,strings,draws=[],[],[]
     def draw(cpu,addr,size,user):
         sp=cpu.reg_read(UC_X86_REG_ESP)
         if addr==0x4343a0:
@@ -2582,10 +3114,17 @@ def test_prompt_geometry(path):
                 cpu.reg_write(UC_X86_REG_EAX,len(re.sub(rb'\^[0-9]',b'',text))*10)
             else:
                 strings.append(text)
+                draws.append(struct.unpack("<4f",cpu.mem_read(sp+16,16)))
         cpu.reg_write(UC_X86_REG_EIP,g.word(sp))
         cpu.reg_write(UC_X86_REG_ESP,sp+4)
-    for addr in (0x444680,0x4343a0,0x51b100):
+    for addr in (0x444680,0x4343a0,0x51b100,0x446d40,0x4e2370):
         g.cpu.hook_add(UC_HOOK_CODE,draw,begin=addr,end=addr)
+    g.cpu.mem_write(g.source, b"Campaign\\0".replace(b"\\0", bytes(1)))
+    for site in (0x428fac, 0x4fc6da, 0x501684):
+        args = struct.unpack("<5I", struct.pack("<5f", 100.25, 200.75, 1, 1, 0))
+        g.call(g.target(site), g.source, 0x7fffffff, font, *args, g.model, *([0]*8))
+        assert draws[-1] == (100, 201, 1, 1), (hex(site), draws[-1])
+    draws.clear()
     def paint(text):
         pics.clear()
         strings.clear()
@@ -2607,6 +3146,20 @@ def test_prompt_geometry(path):
     paint(b'Back ^2ESC')
     assert not pics and strings==[b'Back ^2ESC']
     print("PASS: aligned binding column, baseline, two inline icons, right anchor and PC fallback")
+    # 10 glyphs have a 100-unit advance before scaling. The owner of
+    # each viewport must keep the left, middle or right screen anchor.
+    g.cpu.mem_write(g.source, b"Scoreboard\0")
+    for view in (1, 2):
+        g.put(pad-560+176, view)
+        for width, height in ((1280, 960), (1920, 1080), (1920, 1200), (3440, 1440), (5120, 1440)):
+            g.cpu.mem_write(0xb4dc90+32, struct.pack("<ff", width, height))
+            for start, anchor in ((30, 0), (width/2-100, .5), (width-230, 1)):
+                args = struct.unpack("<5I", struct.pack("<5f", start, 200, 2, 1, 0))
+                g.call(g.target(0x428fac), g.source, 0x7fffffff, font, *args, g.model, 0)
+                x, y, sx, sy = draws[-1]
+                assert abs(sx-1.22) < 1e-5 and sx == sy, draws[-1]
+                assert abs(x+anchor*sx*100 - (start+anchor*200)) <= .51, draws[-1]
+    print("PASS: square HUD glyphs and all three anchors in both views at five aspect ratios")
     import json
     from pathlib import Path
     folder=Path(__file__).resolve().parents[1]/'assets/playstation'
@@ -2691,6 +3244,14 @@ def test_prompt_routing(path,data):
     pad=g.arena+RENDER_PROBE_DATA_OFFSET+560
     ui=0x1c00458
     g.cpu.mem_write(base,bytes(data))
+    # A saved front-end arena does not include the separately loaded
+    # translation catalog. Restore the two localized keyboard hints.
+    import json
+    from pathlib import Path
+    table = Path(__file__).resolve().parents[1]/"assets"/"languages.json"
+    for i, row in enumerate(json.loads(table.read_text(encoding="utf-8"))):
+        if row[0] in ("ENTER", "BACKSPACE"):
+            g.cpu.mem_write(base+ARMORY_OFFSET+0x217000+204+64*i, row[0].encode()+b"\0")
     state=g.word(base+0x5fc)
     assert base<=state<base+MENU_OWNER_OFFSET
     count=g.word(state+32*28)
@@ -2737,7 +3298,8 @@ def test_prompt_routing(path,data):
                 x,y,w,h=struct.unpack("<4f",g.cpu.mem_read(label+0x18,16))
                 assert g.word(label+0xc8)==(9 if use_pad else 8)
                 assert (x,w)==((36,18) if use_pad else (37,86))
-                assert y==struct.unpack("<f",g.cpu.mem_read(g.word(parts)+0x1c,4))[0]+1
+                _, ty, _, th = struct.unpack("<4f", g.cpu.mem_read(g.word(parts)+0x18, 16))
+                assert y+h/2 == ty+th/2, (i, y, h, ty, th)
             assert n==1 and bool(g.word(g.word(parts)+72)&4)==use_pad,(i,n,gesture)
             assert bool(g.word(g.word(parts+4)+72)&4)!=use_pad
             if use_pad:
@@ -2842,6 +3404,48 @@ def test_prompt_routing(path,data):
     g.call(poll,0,0)
     assert not g.word(content+0x48)&4
     print("PASS: native mode and content confirm icons stay in their own row, hide underneath a modal and on unplug")
+    # Replay seat changes. A host control survives the swap, a disappearing
+    # guest control must not leave the native cursor at a stale item index.
+    join = g.word(base+72)
+    g.put(ui+0xa3c, join)
+    g.put(ui+0xa7c, 1)
+    def swap(slot):
+        nonlocal tick, connected
+        tick = (tick+17) & 0xffffffff
+        connected = 0
+        g.put(base+40, slot)
+        g.call(poll, 0, 0)
+        ptr = g.word(join+0xac)
+        return [g.word(ptr+4*i) for i in range(g.word(join+0xa8))]
+    def select(items, index):
+        for pos, item in enumerate(items):
+            g.put(item+0x48, (g.word(item+0x48) & ~3) | (2 if pos==index else 0))
+        g.put(g.word(join)+0x68, index)
+    # The snapshot only includes MenuStorage. Rebind the join button name
+    # from the old code image and detach fastfile-owned names outside it.
+    ptr = g.word(base+92)
+    join_key = g.source+0x1200
+    g.cpu.mem_write(join_key, b"join_guest\0")
+    for i in range(g.word(base+100)):
+        item = g.word(ptr+4*i)
+        if g.word(item+0xb8)==1 and struct.unpack("<f", g.cpu.mem_read(item+0x1c, 4))[0] == 83:
+            g.put(item, join_key)
+        elif not base <= g.word(item) < base+len(data):
+            g.put(item, 0)
+    waiting = swap(0)
+    select(waiting, 12)
+    joined = swap(5)
+    assert len(joined) > len(waiting)
+    assert joined[12] == waiting[12] and g.word(g.word(join)+0x68) == 12
+    assert [item for item in joined if g.word(item+0x48) & 2] == [waiting[12]]
+    guest_only = next(i for i,item in enumerate(joined)
+                      if item not in waiting and g.word(item+0xb8)==1)
+    select(joined, guest_only)
+    remaining = swap(0)
+    assert remaining == waiting and not g.word(joined[guest_only]+0x48) & 3
+    cursor = g.word(g.word(join)+0x68)
+    assert cursor < len(waiting) and g.word(waiting[cursor]) == join_key
+    print("PASS: join list changes retain the host action and release departed guest focus")
 
 
 def test_live_operation_flow(path, pid):
@@ -2991,6 +3595,12 @@ if __name__ == "__main__":
     test_desktop_owner(args.executable)
     test_prompt_geometry(args.executable)
     test_compass_and_identity(args.executable)
+    test_mixed_font_width(args.executable)
+    test_menu_bounds(args.executable)
+    test_visible_focus(args.executable)
+    test_campaign_pointer(args.executable)
+    test_languages_page(args.executable)
+    test_text_fit(args.executable)
     test_language_channels(args.executable)
     test_split_labels(args.executable)
     test_use_reload(args.executable)

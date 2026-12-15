@@ -57,19 +57,28 @@ inline void move(Byte* item,Rect r) {
 // No second selection index or independent event loop.
 void refresh(Focus& f,bool offlineHint=false) {
     if (!f.icon) return;
-    U32 row=0;
+    U32 row=f.rows;
     for (U32 i=0;i<f.rows;++i)
         if (f.buttons[i] && (field<U32>(f.buttons[i],0x48)&2u)) { row=i; break; }
-    const bool footer=(f.summary && (field<U32>(f.summary,0x48)&2u)) ||
+    const bool footer=row==f.rows || (f.summary && (field<U32>(f.summary,0x48)&2u)) ||
                       (f.back && (field<U32>(f.back,0x48)&2u));
     if (f.bar) {
         auto r=field<Rect>(f.bar,0x18);
-        r.y=footer ? -600 : f.top+row*f.step;
+        if (footer) r.y=-600;
+        else {
+            const auto& hit=field<Rect>(f.buttons[row],0x18);
+            r.y=hit.y+(hit.height-r.height)*.5f;
+        }
         move(f.bar,r);
     }
     for (U32 i=0;i<2;++i) {
         Rect r=f.glyph[i];
-        r.y+=footer ? -600 : row*f.step;
+        if (footer) r.y=-600;
+        else {
+            const auto& hit=field<Rect>(f.buttons[row],0x18);
+            const auto& first=field<Rect>(f.buttons[0],0x18);
+            r.y+=hit.y-first.y;
+        }
         move(f.icon[i],r);
     }
     if (f.hintText) {
@@ -77,7 +86,10 @@ void refresh(Focus& f,bool offlineHint=false) {
             tr("Choose the difficulty for P1."),tr("Choose the difficulty for P2."),
             tr("View your stats.")};
         const char* tip=offlineHint ? tr("Friends are unavailable offline.") : footer ? "" : tips[row];
-        f.hintText->data=reinterpret_cast<U32>(tip);
+        if (f.hintText->data!=reinterpret_cast<U32>(tip)) {
+            f.hintText->data=reinterpret_cast<U32>(tip);
+            if (f.hint) field<Rect>(f.hint,0xa4)={};
+        }
     }
 }
 
@@ -161,6 +173,7 @@ Byte* shell(MenuStorage& s,const Byte* source,const char* name,const HandlerSet*
     copyBytes(data,field<const Byte*>(source,0),menuDataSize);
     field<const char*>(menu,4)=name;
     field<Byte*>(menu,0)=data;
+    field<U32>(data,0x68)=~0u;
     field<U32>(data,0)=full;
     field<Rect>(menu,8)={0,0,640,480,0,0};
     field<U32>(menu,0x48)&=~0x07000000u;

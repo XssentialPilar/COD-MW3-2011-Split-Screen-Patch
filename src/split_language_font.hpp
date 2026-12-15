@@ -144,16 +144,44 @@ extern "C" const Glyph* split_measure_glyph(const Typeface* font,U32 code) {
         if (auto* f=pageFor(font)) return &f->glyphs[96+((code>>8)-0x81)*128+(code&127)];
     return reinterpret_cast<const Glyph*(*)(const Typeface*,U32)>(0x47dfa0)(font,code);
 }
-inline const Byte* forText(const Byte* font,const char* text) {
+inline const Byte* forText(const Byte* font,const char* text,bool draw=true,int limit=0x7fffffff) {
     if (!font || !text || !extendedActive()) return font;
-    for (auto* p=reinterpret_cast<const Byte*>(text);*p;p++) {
+    for (auto* p=reinterpret_cast<const Byte*>(text);limit>0 && *p;p++,--limit) {
         if (*p<0x81 || !codeFor(p[0],p[1])) continue;
-        if (texture()) if (auto* page=pageFor(reinterpret_cast<const Typeface*>(font)))
+        if (!draw || texture()) if (auto* page=pageFor(reinterpret_cast<const Typeface*>(font)))
             return reinterpret_cast<const Byte*>(page);
         break;
     }
     return font;
 }
+inline U32 speakerPrefix(const char* text);
+// Measure ASCII, digits and spaces on the same page as the extended
+// characters in a mixed run. Measurement must never initialize D3D.
+extern "C" int split_string_width(const char* text,int limit,const Byte* font,U32 flags) {
+    using Width=int(*)(const char*,int,const Byte*,U32);
+    const auto width=reinterpret_cast<Width>(0x4e9350);
+    const auto* page=forText(font,text,false,limit>0 ? limit : 0x7fffffff);
+    if (page!=font && (limit<=0 || limit>=64)) {
+        // The draw path retains the original material for an ASCII speaker.
+        // Use its actual advance and apply it to the first line only.
+        if (const U32 prefix=speakerPrefix(text)) {
+            U32 end=prefix;
+            while (end<subtitle::capacity && text[end] && text[end]!='\n' && text[end]!='\r') ++end;
+            if (end<subtitle::capacity && (!text[end] || limit<=0 || limit>=0x7fffffff)) {
+                char line[subtitle::capacity];
+                memcpy(line,text+prefix,end-prefix);
+                line[end-prefix]=0;
+                const auto visible=int(prefix)-2; // skip the initial color
+                const int first=width(text,visible,font,flags)+
+                    width(line,limit<=0 ? limit : limit-visible,page,flags);
+                const int other=text[end] ? width(text+end+1,limit,page,flags) : 0;
+                return first>other ? first : other;
+            }
+        }
+    }
+    return width(text,limit,page,flags);
+}
+
 // Keep colored speaker names on the native glow material. Only an ASCII
 // prefix ending in the game's reset token can be drawn independently.
 inline U32 speakerPrefix(const char* text) {

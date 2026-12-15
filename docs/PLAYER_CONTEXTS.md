@@ -55,6 +55,28 @@ Each player keeps four body poses. Interpolation uses the observing camera's pre
 | `5786BA`, `64D796` | Render hands with the camera's timing and gait phase. Restore simulation state afterward. |
 | `56B18D`, `5774C4` | Use the player's own visual transition fraction. Invalidate the history on object or continuity changes. |
 
+### Camera effects at map entry
+
+The positional events at `442D00` used a fixed local client index. The split path now starts the native event on both clients with the same world time. Each camera samples distance from its own origin. The bridge restores the active owner and P2 clock after dispatch. Local damage and camera feedback stay with the affected client.
+
+A script can queue P2 blur before the presentation clock becomes valid. The first active camera tick anchors the pending duration. Cleanup clears guest effects even when a load ends before the first guest snapshot. Run `tests/test_split_player_context.py` against the built executable to check distance falloff, solo routing, early blur and teardown.
+
+### First frame and local menus in 1.2.4
+
+The visibility pass can run before P2 has a previous camera. With a valid projection and guest snapshot, it takes the viewport and projection from the current frame, computes the eye and axes from P2 and keeps the shared skeleton origin. The native vision update now advances the selected camera's tracks before drawing. The particle renderer uses that view's camera with the shared world simulation.
+
+The guest snapshot backup leaves the last processed damage index unchanged until the native transition accepts the new event. A new session starts at the current index to avoid replaying old feedback. Personal shake requests and target projections follow their owner.
+
+Survival store input computes placement from the bound player's half even outside a draw pass. During rendering, menu visibility for scripted HUD elements and overlays follows the owner of each store. Pause and solo keep the original checks.
+
+The executable tests replay hit tests at (681, 433) and (1217, 459) on a 1920 × 1200 display. They also check odd heights, simultaneous stores, early vision transitions and guest damage across repeated backups. These tests emulate engine routines and do not validate final GPU output.
+
+### Campaign pointer checks in 1.2.5
+
+The Campaign menu draws its cursor in full viewport units and anchors its buttons to the safe area. The last painted placement identifies the coordinate system. Input reads its current scale on each event. Shared edges are rounded once to pixels and belong to the lower row. A new pointer position or a left click runs the native focus pass even when the previous hover sample has expired. Repeated samples at the same point leave keyboard and controller focus intact.
+
+The x86 test submits pixel coordinates, records the cursor and highlight rectangles at the draw call, and checks which item reaches the native action dispatcher. It covers both placements at 11 resolutions, including near-boundary clicks, changes in safe area and a delayed click at (637, 285). GPU submission and the final actions are stubbed.
+
 ### Earlier Resistance measurements
 
 These historical measurements describe specific diagnostic sessions. They are not performance guarantees for 1.2.0. The playable package excludes scripted test input and capture instrumentation.

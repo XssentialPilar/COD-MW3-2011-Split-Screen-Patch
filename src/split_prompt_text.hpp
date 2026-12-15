@@ -67,18 +67,27 @@ struct Layout {
     U32 count,at;
     float middle;
     __attribute__((noinline)) bool measure(U32 target,const char* text,U32 maxChars,
-                                           const Byte* font,float& x,float& y,float sx,float& sy);
+                                           const Byte* font,float& x,float& y,float& sx,float& sy);
 };
 bool Layout::measure(U32 target,const char* text,U32 maxChars,const Byte* font,
-                     float& x,float& y,float sx,float& sy) {
+                     float& x,float& y,float& sx,float& sy) {
     const bool hud=twoLocalClients() && armory::view() && !local_pause::state().seat && !armory::state().bound;
-    if (hud || target==0x51b100) {
-        // FX labels such as the intermission timer sometimes use the full
-        // width and half-height scale. Keep their existing horizontal anchors.
-        if (hud && sx>sy*1.5f && sx<=sy*2.25f) {
-            const float next=sx*.94f;
+    if (hud || target==0x51b100 || target==0x446d40 || target==0x4e2370) {
+        // A few HUD effects supply full-screen X and half-screen Y. Fit
+        // the text to the row instead of inflating a second line over it.
+        if (hud && sx>sy*1.12f && sx<=sy*2.5f) {
+            const float old=sx;
+            const float next=sx<sy*1.22f ? sx : sy*1.22f;
+            const int units=reinterpret_cast<int(*)(const char*,int,const Byte*)>(
+                0x444680)(text,int(maxChars),font);
+            const float screen=field<float>(reinterpret_cast<const Byte*>(0xB4DC90),0x20);
+            if (screen>0 && units>0) {
+                const float center=x+old*units*.5f;
+                const float anchor=center>screen*.64f ? 1.f : center<screen*.36f ? 0.f : .5f;
+                x+=(old-next)*units*anchor;
+            }
             y+=(next-sy)*field<U32>(font,4)*.4f;
-            sy=next;
+            sx=sy=next;
         }
         x=pixel(x);
         y=pixel(y);
@@ -161,7 +170,7 @@ void submit(U32 target,const char* text,U32 maxChars,const Byte* font,float x,fl
         text=tr("Back ^2ESC^7");
     const auto* originalFont=font;
     font=languages::forText(font,text);
-    if (font!=originalFont && target==0x446d40 && rotation==0 && maxChars>=64) {
+    if (font!=originalFont && color && target==0x446d40 && rotation==0 && maxChars>=64) {
         if (const U32 length=languages::speakerPrefix(text)) {
             x+=languages::speakerRun(text,length,originalFont,x,y,sx,sy,color,3);
             text+=length;

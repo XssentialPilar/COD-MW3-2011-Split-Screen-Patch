@@ -116,7 +116,7 @@ Byte* active(MenuStorage& s,const Byte* panel) {
     if (selected(f->back)) return f->backLabel;
     if (maps) return nullptr; // the map list already has the native RGB expressions
     for (U32 i=0;i<f->rows;++i) if (selected(f->buttons[i])) return f->labels[i];
-    return f->labels[0];
+    return nullptr;
 }
 
 void update(MenuStorage& s,const Byte* panel) {

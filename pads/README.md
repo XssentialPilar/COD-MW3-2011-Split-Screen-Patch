@@ -1,6 +1,6 @@
-# Controllers for MW3 Native Split Screen 1.2.1
+# Controllers for MW3 Native Split Screen 1.2.5
 
-The [light installer](../README.md#install-or-upgrade) installs MW3Pads, SDL3, the default settings and both prompt sets automatically. Version 1.2.1 fixes language packaging and keeps the 1.2.0 controller runtime. The [offline controller guide](CONTROLLERS.md) covers that same runtime.
+The [light installer](../README.md#install-or-upgrade) installs MW3Pads, SDL3, the default settings and both prompt sets automatically. Version 1.2.5 keeps the 1.2.0 controller module. The game patch handles the changes to menu navigation and button prompts. The [offline controller guide](CONTROLLERS.md) covers that same runtime.
 
 ## Assign the two players
 

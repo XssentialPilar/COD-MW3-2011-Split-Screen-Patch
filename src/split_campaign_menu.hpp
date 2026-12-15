@@ -45,6 +45,7 @@ bool install(MenuStorage& s,Byte* menu) {
         const U32 old=(i-16)/2;
         if (!moveDown(s,part,old)) return false;
         if (!(i&1) && !updateFocus(s,part,old,i==18,from,to)) return false;
+        if (i<20) field<U32>(part,0x48)&=~3u;
         if (i==18) {
             field<const char*>(part,0)=to;
             const auto* open=appendScript(s,enter);
@@ -54,6 +55,7 @@ bool install(MenuStorage& s,Byte* menu) {
         if (i==19 && (!setLabel(s,part,tr("SPLIT SCREEN")) || !menu_pulse::splitTitle(s,part,from,to))) return false;
         s.campaignItems[i]=part;
     }
+    shiftMenuCursor(menu,18,2);
     field<const Byte**>(menu,menuItems)=s.campaignItems;
     field<U32>(menu,menuItemCount)=36;
     return true;

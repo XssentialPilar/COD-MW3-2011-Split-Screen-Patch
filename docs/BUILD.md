@@ -1,4 +1,4 @@
-# Build and verify the 1.2.1 installer
+# Build and verify the 1.2.5 installer
 
 ## Prerequisites
 - Windows, CMake and Ninja. The release toolchain uses LLVM-MinGW UCRT 20261020 (Clang 23.1.4), CMake 4.4.4 and Python 3.12.
@@ -35,6 +35,7 @@ Run these commands in PowerShell from the repository root. The module build down
 $stock = 'C:\Path\To\Stock\MW3\iw5sp.exe'
 .\pads\build.ps1 -OutputDir .\staging\mw3-pads -Test
 python -m unittest discover -s tests -p test_languages.py
+python .\tests\test_captions.py
 python .\tests\test_split_player_context.py .\staging\iw5sp.exe
 python .\tests\test_split_runtime.py .\staging\iw5sp.exe
 python .\installer\build_installer.py $stock .\staging\iw5sp.exe
@@ -43,7 +44,7 @@ python .\installer\package_release.py .\MW3_Native_SplitScreen_Setup.exe .\stagi
 python .\installer\test_light.py .\MW3_Native_SplitScreen_Setup.exe $stock .\staging\mw3-pads "PATH_TO_ENGLISH_GAME" "PATH_TO_SPANISH_GAME"
 ```
 
-The 1.2.1 packaging fix keeps the verified 1.2.0 runtime. The release builder pins the game, module and translation hashes. A different compiler or edited source can produce a different binary. Review and test such builds before updating the release hashes. The installer tests use temporary folders and avoid desktop shortcuts and Windows registration. Pass earlier setup files after the pads directory to test upgrades from those builds.
+Version 1.2.5 updates the runtime and accepts verified upgrades from 1.2.0, 1.2.1, 1.2.2, 1.2.3 and 1.2.4. The release builder pins the game, module and translation hashes. A different compiler or edited source can produce a different binary. Review and test such builds before updating the release hashes. The installer tests use temporary folders and avoid desktop shortcuts and Windows registration. Pass earlier setup files after the pads directory to test upgrades from those builds.
 
 ## 4. Run the profile and rendering checks
 

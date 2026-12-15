@@ -14,13 +14,13 @@ struct Script {
 struct Row {
     Byte item[itemSize],menu[menuSize],data[menuDataSize];
     Script script;
-    char label[72];
+    // Localized title + value or language + MT marker + temporary status.
+    char label[136];
 };
 struct Panel {
     Byte* parent;
-    Byte* buttons[83];
-    Byte* link;
-    U32 base,visible,prefs,previous;
+    Byte* buttons[72+2+10]; // original items, Languages tab, controller rows
+    U32 base,visible,prefs;
     Script close;
     Row rows[10];
 };
@@ -81,20 +81,11 @@ U32 available() {
     }
     return flags;
 }
-void refresh(const Byte* top,bool navigate=false) {
+void refresh(const Byte* top) {
     auto& p=page();
     auto call=driver();
     auto& personal=local_menu::personal();
-    const auto buttons=personal.menuButtons&12u;
-    const auto pressed=buttons&~p.previous;
-    p.previous=buttons;
     if (!top || top!=p.parent || field<Byte**>(top,menuItems)!=p.buttons) return;
-    if (navigate && (pressed==4 || pressed==8)) {
-        for (U32 i=0;i<2;i++) if (field<U32>(p.rows[i+8].item,0x48)&2) {
-            adjust(i,pressed==8);
-            break;
-        }
-    }
     U32 visible=0x300|(call ? available() : 0);
     U32 prefs=(call ? call(pad_api::Settings,0,nullptr) : 0) |
         (local_menu::level(0)<<16) | (local_menu::level(1)<<20);
@@ -106,7 +97,7 @@ void refresh(const Byte* top,bool navigate=false) {
         auto& row=p.rows[i];
         if (!(visible&(1u<<i))) {
             lost|=(field<U32>(row.item,0x48)&2)!=0;
-            field<U32>(row.item,0x48)&=~2u;
+            field<U32>(row.item,0x48)&=~3u;
             continue;
         }
         auto label=row.label;
@@ -127,7 +118,11 @@ void refresh(const Byte* top,bool navigate=false) {
         p.buttons[n++]=row.item;
     }
     if (lost) field<U32>(p.buttons[p.base],0x48)|=2;
-    if (p.link) p.buttons[n++]=p.link;
+    // Hotplug changes the number of rows before the sensitivity controls.
+    auto& cursor=field<U32>(field<Byte*>(p.parent,0),0x68);
+    if (cursor>=p.base) cursor=~0u;
+    for (U32 j=p.base;j<n;++j)
+        if (field<U32>(p.buttons[j],0x48)&2u) { cursor=j; break; }
     field<U32>(p.parent,menuItemCount)=n;
     p.visible=visible; p.prefs=prefs;
 }
